@@ -1,0 +1,270 @@
+//! From what is in the file to the embroidery intent format.
+//!
+//! Chroma's own settings aren't known, so what an object is and how dense it is comes from its outlines and its stitches together. Where the
+//! limits below come from: about 19,000 objects in 127 designs.
+
+use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
+use crate::shape::{between, distance, is_closed, nest, sides_of_column, Shape};
+use crate::thread::{self, Column};
+use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlays, Warning};
+use serde_json::json;
+
+/// Fewer needle points than this don't make an object.
+const FEWEST: usize = 4;
+/// From this part of its stitches on, an object is a satin. The others are underlay and the way there.
+const SATIN: f64 = 0.25;
+/// Stitches this parallel are the rows of a fill.
+const PARALLEL: f64 = 0.6;
+/// An outline with less than this part of the stitches is a detail or a hole, not the shape that is sewn.
+const HELD: f64 = 0.15;
+/// In a hole lies at most this much thread, compared with around it. The machine does cross holes, so it isn't zero.
+const HOLE: f64 = 0.25;
+/// With less than this part of the thread a fill needs, a shape was only outlined.
+const FILLED: f64 = 0.25;
+const USUAL_ROWS: f64 = 0.25;
+/// This much of a fill's thread is in its rows, the rest is underlay and travel.
+const IN_ROWS: f64 = 0.68;
+/// Chroma lets neighbors overlap. Without that, a program that sews exactly to the edge leaves gaps.
+const OVERLAP: f64 = 0.2;
+/// The thread is cut if the next object starts farther away than this.
+const TRIM_FROM: f64 = 3.0;
+
+pub fn document(design: &Design) -> Result<Document, String> {
+    let mut out = Out { design, doc: Document::design("rde"), objects: vec![], unknown_threads: 0 };
+    out.doc.source.app = Some("Chroma".into());
+    let mut short = 0;
+    let mut before: Option<(&Source, usize)> = None; // with how many objects there were
+    for (n, o) in design.objects.iter().enumerate() {
+        if o.stitches.len() < FEWEST {
+            short += u32::from(!o.stitches.is_empty());
+            continue;
+        }
+        let from = out.objects.len();
+        out.add(o);
+        let made = out.objects.len() - from;
+        if made == 0 {
+            continue;
+        }
+        if made > 1 {
+            out.objects[from..].iter_mut().for_each(|part| part.group = Some(format!("g{}", n + 1)));
+        }
+        if let Some((last, end)) = before {
+            // with another thread the machine cuts anyway
+            if last.thread == o.thread && distance(last.stitches[last.stitches.len() - 1], o.stitches[0]) > TRIM_FROM {
+                out.objects[end - 1].after = Some(After::Trim);
+            }
+        }
+        before = Some((o, out.objects.len()));
+    }
+    if out.objects.is_empty() {
+        return Err("there is nothing in this design that can be sewn".into());
+    }
+    let sewn = out.objects.iter().filter(|o| o.kind != ObjectKind::Run).count() as u32;
+    let traced = out.objects.iter().filter(|o| o.guessed.iter().any(|g| g == "rails" || g == "path")).count() as u32;
+    out.warn(Severity::Lost, "underlay-unknown", "Chroma's underlay settings can't be read; the next program chooses its own", sewn);
+    out.warn(Severity::Changed, "shape-from-stitches", "the edges of these satins and lines come from their stitches", traced);
+    out.warn(Severity::Lost, "too-few-stitches", "objects of one to three stitches were left out", short);
+    out.warn(Severity::Lost, "object-unreadable", "objects that can't be read were left out", design.unreadable);
+    let unknown = out.unknown_threads;
+    out.warn(Severity::Changed, "color-unknown", "the thread isn't in the file's list; black is used", unknown);
+    out.doc.objects = Some(out.objects);
+    Ok(out.doc)
+}
+
+struct Out<'a> {
+    design: &'a Design,
+    doc: Document,
+    objects: Vec<Object>,
+    unknown_threads: u32,
+}
+
+impl Out<'_> {
+    fn warn(&mut self, severity: Severity, code: &str, text: &str, count: u32) {
+        if count > 0 {
+            self.doc.warnings.push(Warning { count: Some(count), ..Warning::new(code, severity, None, text) });
+        }
+    }
+
+    fn push(&mut self, from: &Source, kind: ObjectKind, o: Object) {
+        let known = self.design.threads.get(from.thread);
+        self.unknown_threads += u32::from(known.is_none());
+        let id = format!("t{}", from.thread + 1);
+        if !self.doc.palette.iter().any(|t| t.id == id) {
+            let known = known.cloned().unwrap_or_default();
+            let given = |s: String| Some(s).filter(|s| !s.is_empty());
+            self.doc.palette.push(Thread {
+                id: id.clone(),
+                hex: given(known.hex).unwrap_or("#000000".into()),
+                name: given(known.name),
+                brand: given(known.brand),
+                code: given(known.code),
+            });
+        }
+        let name = Some(from.name.clone()).filter(|n| !n.is_empty());
+        let underlay = (kind != ObjectKind::Run).then(|| Underlays::Auto("auto".into()));
+        let after = o.after.or(Some(After::Auto));
+        self.objects.push(Object { id: format!("o{}", self.objects.len() + 1), name, kind, thread: Some(id), underlay, after, ..o });
+    }
+
+    fn add(&mut self, o: &Source) {
+        let columns = thread::columns(&o.stitches);
+        let turning: usize = columns.iter().map(|c| c.stitches).sum();
+        let turns = turning as f64 >= SATIN * o.stitches.len() as f64;
+        let fill = o.tag != LINE && o.fill.unwrap_or_else(|| !turns && thread::direction(&o.stitches).1 >= PARALLEL);
+        let sides = sides_of_column(&o.outlines, o.stitches[0]).filter(|_| o.tag == COLUMN);
+        if let (Some(sides), false) = (&sides, fill) {
+            return self.column(o, sides, &columns);
+        }
+        if (!fill || o.outlines.is_empty()) && turns && self.zigzags(o, &columns) {
+            return;
+        }
+        if o.outlines.is_empty() {
+            let line = thread::simpler(&o.stitches, 0.08);
+            return self.line(o, points(&line), &["type", "path", "stitch.length_mm"]);
+        }
+        if o.tag == LINE {
+            return o.outlines.iter().filter(|l| l.len() > 1).for_each(|l| self.line(o, curve(l), &["stitch.length_mm"]));
+        }
+        let shapes = match sides {
+            Some(sides) => vec![between(&sides)],
+            None => o.outlines.iter().cloned().map(Shape::new).collect(),
+        };
+        self.outlined(o, shapes);
+    }
+
+    /// A satin with its two sides from the file.
+    fn column(&mut self, o: &Source, sides: &[Vec<Node>; 2], columns: &[Column]) {
+        // The underlay can zigzag too, with fewer stitches. For a short satin: twice across for every step along the side.
+        let main = columns.iter().max_by_key(|c| c.stitches).and_then(Column::spacing);
+        let spacing = main.unwrap_or_else(|| 2.0 * between(sides).area / thread::used(&o.stitches).max(0.1)).clamp(0.1, 5.0);
+        self.satin(o, [curve(&sides[0]), curve(&sides[1])], Some(spacing), &["stitch.spacing_mm", "underlay"]);
+    }
+
+    /// Satins without sides in the file, read from the stitches. `false` if there are none.
+    fn zigzags(&mut self, o: &Source, columns: &[Column]) -> bool {
+        let real: Vec<&Column> = columns.iter().filter(|c| c.is_real()).collect();
+        for c in &real {
+            self.satin(o, [0, 1].map(|k| points(&c.sides[k])), c.spacing(), &["type", "rails", "stitch.spacing_mm", "underlay"]);
+        }
+        !real.is_empty()
+    }
+
+    fn satin(&mut self, o: &Source, rails: [String; 2], spacing: Option<f64>, guessed: &[&str]) {
+        let known = |g: &&&str| spacing.is_some() || !g.starts_with("stitch");
+        self.push(o, ObjectKind::Satin, Object {
+            rails: Some(rails),
+            stitch: spacing.map(|v| Stitch { spacing_mm: Some(Size::Fixed(round(v, 2).max(0.01))), ..Default::default() }),
+            guessed: guessed.iter().filter(known).map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+    }
+
+    fn line(&mut self, o: &Source, path: String, guessed: &[&str]) {
+        let length = round(thread::line_stitch(&o.stitches), 1);
+        self.push(o, ObjectKind::Run, Object {
+            path: Some(path),
+            stitch: Some(Stitch { length_mm: Some(Size::Fixed(length)), ..Default::default() }),
+            guessed: guessed.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+    }
+
+    fn outlined(&mut self, o: &Source, all: Vec<Shape>) {
+        let sewn = &o.stitches;
+        let Parts { mut shapes, holes, mut details } = parts(all, sewn);
+        let area = shapes.iter().map(|s| s.area).sum::<f64>() - holes.iter().map(|s| s.area).sum::<f64>();
+        let used = thread::used(sewn);
+        shapes.extend(holes);
+        if area > 0.5 && used / (area / USUAL_ROWS) < FILLED {
+            details = shapes.into_iter().chain(details).collect();
+            shapes = vec![];
+        }
+        let length = thread::row_stitch(sewn).map(|v| Size::Fixed(round(v, 1)));
+        let spacing = (area > 0.5 && used > 0.5).then(|| Size::Fixed(round((area / (used * IN_ROWS)).clamp(0.15, 1.5), 2)));
+        let measured = [("type", o.fill != Some(true)), ("stitch.angle_deg", true), ("stitch.spacing_mm", spacing.is_some()),
+                        ("stitch.length_mm", length.is_some()), ("underlay", true)];
+        let guessed: Vec<String> = measured.iter().filter(|m| m.1).map(|m| m.0.to_string()).collect();
+        let angle = round(thread::direction(sewn).0, 1) % 180.0;
+        let filled: Vec<_> = nest(shapes).into_iter().filter(|f| f.outline.nodes.len() > 1).collect();
+        let only = filled.len() == 1;
+        for f in filled {
+            // Where Chroma starts and ends is not a setting: it is the first and the last stitch on the shape.
+            let mut on = sewn.iter().filter(|p| only || f.outline.touches(**p, 1.0));
+            let ends = on.next().zip(on.next_back()).unwrap_or((&sewn[0], &sewn[sewn.len() - 1]));
+            let holes = f.holes.iter().filter(|h| h.nodes.len() > 1).map(|h| ring(&h.nodes)).collect();
+            let ink = json!({"expand_mm": OVERLAP.to_string()}).as_object().cloned().unwrap_or_default();
+            self.push(o, ObjectKind::Fill, Object {
+                areas: vec![Area { outline: ring(&f.outline.nodes), holes }],
+                stitch: Some(Stitch { spacing_mm: spacing.clone(), length_mm: length.clone(), angle_deg: Some(angle), ..Default::default() }),
+                entry: Some(ends.0.map(|v| round(v, 4))),
+                exit: Some(ends.1.map(|v| round(v, 4))),
+                guessed: guessed.clone(),
+                ext: [("inkstitch".to_string(), ink)].into(),
+                ..Default::default()
+            });
+        }
+        for d in details.iter().filter(|d| d.nodes.len() > 1) {
+            self.line(o, curve(&d.nodes), &["type", "stitch.length_mm"]);
+        }
+    }
+}
+
+struct Parts {
+    shapes: Vec<Shape>,
+    holes: Vec<Shape>,
+    /// Thin things inside or next to a shape that are sewn as a line.
+    details: Vec<Shape>,
+}
+
+fn parts(all: Vec<Shape>, sewn: &[Point]) -> Parts {
+    let held: Vec<f64> = all.iter().map(|s| s.share(sewn)).collect();
+    let most = held.iter().copied().fold(0.0, f64::max);
+    let first = held.iter().position(|h| *h == most);
+    let is_shape = |i: usize| held[i] >= HELD || (most < HELD && Some(i) == first);
+    let (mut shapes, mut rest) = (vec![], vec![]);
+    for (i, s) in all.into_iter().enumerate() {
+        if is_shape(i) { &mut shapes } else { &mut rest }.push(s);
+    }
+    let (holes, details) = rest.into_iter().partition(|s| is_hole(s, &shapes, sewn));
+    Parts { shapes, holes, details }
+}
+
+/// The inside of an A or O has as few stitches as a thin detail. What tells them apart is how much thread lies in it.
+fn is_hole(s: &Shape, shapes: &[Shape], sewn: &[Point]) -> bool {
+    let around = shapes.iter().filter(|a| s.is_in(a)).min_by(|a, b| a.area.total_cmp(&b.area));
+    let Some(around) = around.filter(|a| !s.is_thin() && s.area > 0.05 && a.area - s.area > 0.5) else { return false };
+    let outside = thread::density(around, Some(s), around.area - s.area, sewn);
+    outside > 0.0 && thread::density(s, None, s.area, sewn) / outside <= HOLE
+}
+
+fn round(v: f64, digits: usize) -> f64 {
+    format!("{v:.digits$}").parse().unwrap_or(v)
+}
+
+fn at(p: Point) -> String {
+    // + 0.0: no "-0"
+    format!("{},{}", round(p[0], 4) + 0.0, round(p[1], 4) + 0.0)
+}
+
+fn points(line: &[Point]) -> String {
+    let all: Vec<String> = line.iter().map(|p| at(*p)).collect();
+    format!("M {}", all.join(" L "))
+}
+
+fn curve(nodes: &[Node]) -> String {
+    let mut d = format!("M {}", at(nodes[0].at));
+    for (a, b) in nodes.iter().zip(&nodes[1..]) {
+        if a.after == a.at && b.before == b.at {
+            d += &format!(" L {}", at(b.at));
+        } else {
+            d += &format!(" C {} {} {}", at(a.after), at(b.before), at(b.at));
+        }
+    }
+    if is_closed(nodes) { d + " Z" } else { d }
+}
+
+/// The same, always closed.
+fn ring(nodes: &[Node]) -> String {
+    let d = curve(nodes);
+    if d.ends_with('Z') { d } else { d + " Z" }
+}
