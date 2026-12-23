@@ -229,6 +229,60 @@ fn without_an_outline_the_stitches_have_to_do() {
     assert_eq!(codes(&doc), [("underlay-unknown", Some(1)), ("shape-from-stitches", Some(2))]);
 }
 
+/// Lettering: a stem, a line that leads to the next one, and that one.
+#[test]
+fn the_lines_between_satins_are_kept() {
+    let bare = |stitches| Built { tag: 0x64, stitches, outlines: vec![], fill: None, ..line() };
+    let stem = |x: f32| zigzag(x, 41);
+    let way = |points: &[f32]| points.iter().map(|x| (*x, 0.0)).collect::<Vec<P>>();
+    let all = objects(&[bare([stem(0.0), way(&[100.0, 120.0, 140.0, 160.0]), stem(180.0)].concat())]);
+    assert_eq!(kinds(&all), [ObjectKind::Satin, ObjectKind::Run, ObjectKind::Satin]);
+    assert!(all[1].guessed.contains(&"path".to_string()));
+    // one stitch is only the way there
+    assert_eq!(kinds(&objects(&[bare([stem(0.0), stem(180.0)].concat())])), [ObjectKind::Satin; 2]);
+}
+
+#[test]
+fn a_zigzag_under_a_satin_is_its_underlay() {
+    let bare = |stitches| Built { tag: 0x64, stitches, outlines: vec![], fill: None, ..line() };
+    let there: Vec<P> = (0..21).map(|k| (15.0 * k as f32, if k % 2 == 0 { 3.0 } else { 27.0 })).collect();
+    let back: Vec<P> = (0..151).map(|k| (300.0 - 2.0 * k as f32, if k % 2 == 0 { 0.0 } else { 30.0 })).collect();
+    let [o] = &objects(&[bare([there, back].concat())])[..] else { panic!() };
+    let spacing = o.stitch.as_ref().unwrap().spacing_mm.as_ref().and_then(Size::value).unwrap();
+    assert!(o.kind == ObjectKind::Satin && (0.38..=0.42).contains(&spacing), "{spacing}");
+}
+
+/// Drawn 6 mm wide, sewn 1 mm wide.
+#[test]
+fn a_stem_that_is_sewn_thinner_than_drawn_is_as_wide_as_sewn() {
+    let drawn = vec![(0.0, 0.0), (300.0, 0.0), (300.0, 60.0), (0.0, 60.0), (0.0, 0.0)];
+    let sewn: Vec<P> = (0..151).map(|k| (2.0 * k as f32, if k % 2 == 0 { 25.0 } else { 35.0 })).collect();
+    let o = &objects(&[Built { stitches: sewn, outlines: vec![drawn], fill: None, ..fill() }])[0];
+    assert_eq!(o.kind, ObjectKind::Satin);
+    assert!(o.rails.as_ref().unwrap()[0].starts_with("M 0,2.5"));
+}
+
+/// A fan: all stitches start on a few millimetres and end on a long side. Halfway along one side isn't halfway along the other.
+#[test]
+fn the_directions_in_a_column_come_from_its_stitches() {
+    let sides = vec![vec![(0.0, 0.0), (40.0, 0.0)], vec![(0.0, 60.0), (200.0, 60.0)]];
+    let along = |k: usize| if k <= 20 { (k as f32, k as f32 * 2.0) } else { (20.0 + (k - 20) as f32, 40.0 + (k - 20) as f32 * 8.0) };
+    let sewn = (0..=40).map(|k| if k % 2 == 0 { (along(k).0, 0.0) } else { (along(k).1, 60.0) }).collect();
+    let [o] = &objects(&[Built { stitches: sewn, outlines: sides, ..column() }])[..] else { panic!() };
+    let [[a, b]] = o.rungs[..] else { panic!("{:?}", o.rungs) }; // one is enough: the directions change at one place
+    assert!((a[0] - 2.0).abs() < 0.2 && (b[0] - 4.0).abs() < 1.0, "{:?}", o.rungs);
+    assert!(o.guessed.contains(&"rungs".to_string()));
+}
+
+#[test]
+fn a_thin_fill_grows_less() {
+    let grown = |o: &Object| o.ext["inkstitch"]["expand_mm"].as_str().unwrap().to_string();
+    assert_eq!(grown(&objects(&[fill()])[0]), "0.2");
+    let thin = vec![(0.0, 0.0), (300.0, 0.0), (300.0, 8.0), (0.0, 8.0), (0.0, 0.0)];
+    let o = &objects(&[Built { stitches: rows([0.0, 300.0], [0.0, 8.0], None), outlines: vec![thin], ..fill() }])[0];
+    assert_eq!(grown(o), "0.08");
+}
+
 #[test]
 fn order_threads_and_trims() {
     let blue = |by| moved(line(), by);

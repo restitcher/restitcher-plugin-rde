@@ -1,5 +1,6 @@
 //! Reads Chroma designs (`.rde`). Written from sample files only.
 
+mod across;
 mod file;
 mod intent;
 mod shape;

@@ -3,8 +3,9 @@
 //! Chroma's own settings aren't known, so what an object is and how dense it is comes from its outlines and its stitches together. Where the
 //! limits below come from: about 19,000 objects in 127 designs.
 
+use crate::across::directions;
 use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
-use crate::shape::{between, distance, is_closed, nest, sides_of_column, Shape};
+use crate::shape::{between, distance, drawn, is_closed, nest, sides_of_column, Shape};
 use crate::thread::{self, Column};
 use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlays, Warning};
 use serde_json::json;
@@ -19,6 +20,8 @@ const PARALLEL: f64 = 0.6;
 const HELD: f64 = 0.15;
 /// In a hole lies at most this much thread, compared with around it. The machine does cross holes, so it isn't zero.
 const HOLE: f64 = 0.25;
+/// A shape with thread on less of it than this isn't what was sewn.
+const SEWN: f64 = 0.8;
 /// With less than this part of the thread a fill needs, a shape was only outlined.
 const FILLED: f64 = 0.25;
 const USUAL_ROWS: f64 = 0.25;
@@ -129,6 +132,10 @@ impl Out<'_> {
             Some(sides) => vec![between(&sides)],
             None => o.outlines.iter().cloned().map(Shape::new).collect(),
         };
+        // What is sewn counts more than an outline that is hardly filled: a stem can be sewn thinner than it is drawn.
+        if turning > 0 && thread::sewn_part(&shapes, &o.stitches) < SEWN && self.zigzags(o, &columns) {
+            return;
+        }
         self.outlined(o, shapes);
     }
 
@@ -137,22 +144,36 @@ impl Out<'_> {
         // The underlay can zigzag too, with fewer stitches. For a short satin: twice across for every step along the side.
         let main = columns.iter().max_by_key(|c| c.stitches).and_then(Column::spacing);
         let spacing = main.unwrap_or_else(|| 2.0 * between(sides).area / thread::used(&o.stitches).max(0.1)).clamp(0.1, 5.0);
-        self.satin(o, [curve(&sides[0]), curve(&sides[1])], Some(spacing), &["stitch.spacing_mm", "underlay"]);
+        let [a, b] = sides.each_ref().map(|s| drawn(s));
+        let rungs = directions(&o.stitches, [&a, &b]).into_iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
+        self.satin(o, [curve(&sides[0]), curve(&sides[1])], rungs, Some(spacing), &["rungs", "stitch.spacing_mm", "underlay"]);
     }
 
-    /// Satins without sides in the file, read from the stitches. `false` if there are none.
+    /// Satins without sides in the file, read from the stitches, and the lines between them. `false` if there are no satins.
     fn zigzags(&mut self, o: &Source, columns: &[Column]) -> bool {
         let real: Vec<&Column> = columns.iter().filter(|c| c.is_real()).collect();
+        let real: Vec<&Column> = real.iter().filter(|c| !c.is_under(&real)).copied().collect();
+        let mut lines = thread::between_columns(&o.stitches, &real).into_iter().peekable();
+        let mut line = |out: &mut Self, before: usize| {
+            while let Some((_, points)) = lines.next_if(|l| l.0 < before) {
+                out.line(o, self::points(&thread::simpler(&points, 0.08)), &["type", "path", "stitch.length_mm"]);
+            }
+        };
         for c in &real {
-            self.satin(o, [0, 1].map(|k| points(&c.sides[k])), c.spacing(), &["type", "rails", "stitch.spacing_mm", "underlay"]);
+            line(self, c.from);
+            self.satin(o, [0, 1].map(|k| points(&c.sides[k])), vec![], c.spacing(), &["type", "rails", "stitch.spacing_mm", "underlay"]);
+        }
+        if !real.is_empty() {
+            line(self, usize::MAX);
         }
         !real.is_empty()
     }
 
-    fn satin(&mut self, o: &Source, rails: [String; 2], spacing: Option<f64>, guessed: &[&str]) {
-        let known = |g: &&&str| spacing.is_some() || !g.starts_with("stitch");
+    fn satin(&mut self, o: &Source, rails: [String; 2], rungs: Vec<[Point; 2]>, spacing: Option<f64>, guessed: &[&str]) {
+        let known = |g: &&&str| (spacing.is_some() || !g.starts_with("stitch")) && (!rungs.is_empty() || **g != "rungs");
         self.push(o, ObjectKind::Satin, Object {
             rails: Some(rails),
+            rungs: rungs.clone(),
             stitch: spacing.map(|v| Stitch { spacing_mm: Some(Size::Fixed(round(v, 2).max(0.01))), ..Default::default() }),
             guessed: guessed.iter().filter(known).map(|s| s.to_string()).collect(),
             ..Default::default()
@@ -192,7 +213,8 @@ impl Out<'_> {
             let mut on = sewn.iter().filter(|p| only || f.outline.touches(**p, 1.0));
             let ends = on.next().zip(on.next_back()).unwrap_or((&sewn[0], &sewn[sewn.len() - 1]));
             let holes = f.holes.iter().filter(|h| h.nodes.len() > 1).map(|h| ring(&h.nodes)).collect();
-            let ink = json!({"expand_mm": OVERLAP.to_string()}).as_object().cloned().unwrap_or_default();
+            let expand = round(OVERLAP.min(f.outline.width() / 10.0), 2); // a stem would become much thicker
+            let ink = json!({"expand_mm": expand.to_string()}).as_object().cloned().unwrap_or_default();
             self.push(o, ObjectKind::Fill, Object {
                 areas: vec![Area { outline: ring(&f.outline.nodes), holes }],
                 stitch: Some(Stitch { spacing_mm: spacing.clone(), length_mm: length.clone(), angle_deg: Some(angle), ..Default::default() }),

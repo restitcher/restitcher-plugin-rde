@@ -20,7 +20,7 @@ pub fn length(line: &[Point]) -> f64 {
 #[derive(Debug, Clone)]
 pub struct Shape {
     pub nodes: Vec<Node>,
-    ring: Vec<Point>,
+    pub ring: Vec<Point>,
     pub area: f64,
 }
 
@@ -47,8 +47,17 @@ impl Shape {
         self.contains(p) || sides(&self.ring).any(|(a, b)| to_line(p, a, b) <= far)
     }
 
+    fn around(&self) -> f64 {
+        sides(&self.ring).map(|(a, b)| distance(a, b)).sum()
+    }
+
+    /// Of a long thin one: how wide it is.
+    pub fn width(&self) -> f64 {
+        2.0 * self.area / self.around().max(1e-9)
+    }
+
     pub fn is_thin(&self) -> bool {
-        let around: f64 = sides(&self.ring).map(|(a, b)| distance(a, b)).sum();
+        let around = self.around();
         around <= 0.0 || 4.0 * PI * self.area / (around * around) < THIN
     }
 
@@ -106,6 +115,12 @@ pub fn sides_of_column(outlines: &[Vec<Node>], first_stitch: Point) -> Option<[V
         two = two.map(|n| reversed(&n));
     }
     Some(two)
+}
+
+/// An open line of short straight pieces.
+pub fn drawn(nodes: &[Node]) -> Vec<Point> {
+    let pieces = nodes.windows(2).flat_map(|w| (0..STEPS).map(|s| on_curve(&w[0], &w[1], f64::from(s) / f64::from(STEPS))));
+    pieces.chain(nodes.last().map(|n| n.at)).collect()
 }
 
 /// The area between the two sides.
