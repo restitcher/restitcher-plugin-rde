@@ -8,6 +8,8 @@ use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
 use crate::shape::{between, distance, drawn, is_closed, nest, sides_of_column, Shape};
 use crate::thread::{self, Column};
 use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlays, Warning};
+use plugin_common::geometry::{parse, Matrix};
+use plugin_common::pairs::needed;
 use serde_json::json;
 
 /// Fewer needle points than this don't make an object.
@@ -161,7 +163,11 @@ impl Out<'_> {
         };
         for c in &real {
             line(self, c.from);
-            self.satin(o, [0, 1].map(|k| points(&c.sides[k])), vec![], c.spacing(), &["type", "rails", "stitch.spacing_mm", "underlay"]);
+            // The sides come from the stitches in pairs, and are not always walked evenly.
+            let sides = [0, 1].map(|k| points(&c.sides[k]));
+            let [a, b] = sides.each_ref().map(|d| parse(d, Matrix::scale(1.0, 1.0)).ok().and_then(|p| p.into_iter().next()));
+            let rungs = a.zip(b).map_or(vec![], |(a, b)| needed(&a, &b, false));
+            self.satin(o, sides, rungs, c.spacing(), &["type", "rails", "rungs", "stitch.spacing_mm", "underlay"]);
         }
         if !real.is_empty() {
             line(self, usize::MAX);
