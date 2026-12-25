@@ -1,6 +1,6 @@
 # restitcher-plugin-rde
 
-Opens Chroma designs (`.rde`) in [Restitcher](https://github.com/restitcher/restitcher), which can then save them for other embroidery programs.
+Moves Chroma designs (`.rde`) to other embroidery programs. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
 > **No affiliation.** This is an independent project. It is not affiliated with, endorsed by or supported by Ricoma, the maker of Chroma, or any
 > other company. Names and trademarks belong to their owners and are only used to say which files are meant.

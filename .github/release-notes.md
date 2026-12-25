@@ -1,4 +1,4 @@
-The first release: opens Chroma designs (`.rde`) in [Restitcher](https://github.com/restitcher/restitcher), with fills, satins and lines you can edit.
+The first release: moves Chroma designs (`.rde`) to other embroidery programs, with fills, satins and lines that stay editable there. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
 **Install:** download the file for your system, drop it on the Restitcher window and choose "Add it".
 
