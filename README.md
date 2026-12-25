@@ -54,7 +54,8 @@ they aren't here.
 Expect small differences: up to 25% more thread in designs with many small satins, because Ink/Stitch adds its own underlay, and more trims.
 
 **Writing.** 56 free designs made with Embrilliance were written as `.rde` (December 2026). The stitches in all 56 pass `restitcher compare` against what
-was meant to be sewn, and 53 pass against the stitches of the original program. This says nothing about Chroma itself: see above.
+was meant to be sewn, and 53 pass against the stitches of the original program. Sewn again from only the outlines and settings in the files,
+with lines repeated and satins split as in the stitches, 51 of the 56 still pass. This says nothing about Chroma itself: see above.
 
 ## Tests
 

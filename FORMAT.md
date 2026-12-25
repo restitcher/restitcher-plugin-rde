@@ -67,7 +67,8 @@ content.
 A closed outline ends in the point it starts from. A *place* is how far along the outline something is, as a share of its length.
 
 - **Column:** two outlines that run the same way. The first line across joins their starts (6503 of 6539), the others say how the stitches lie.
-  It starts at place 0 of the first side and ends at place 1. The stitches end exactly on the sides.
+  It starts at place 0 of the first side, where the first stitch is, and ends at place 1 of either side, where the last one is (5444 of 5481). When the
+  stitches go there and back it ends at place 0, and a few end partway. The stitches end exactly on the sides.
 - **Area:** the first outline, then holes. One line across; its angle is the angle of the rows (median 1 degree off).
 - **Line:** no lines across; from place 0 to place 1.
 - **Tatami, 25:** every row starts 25% of a stitch farther along than the one before. Measured for 25; that other numbers work the same is guessed.
@@ -76,7 +77,7 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 
 | At | What | How sure |
 |---|---|---|
-| 0 | f32 density. Satins: distance on the same side (1.03 - 1.07 times that). Fills: distance to the next row but one | measured |
+| 0 | f32 density. Satins: distance on the same side (1.03 - 1.07 times that; not in petals and other fans, they are sewn with less). Fills: distance to the next row but one | measured |
 | 4 | f32 stitch length of lines | measured |
 | 9 | f32 stitch length in the rows of a fill | measured, exact |
 | 18, 19 | u8 the thread is secured at the start, at the end | measured |
@@ -97,4 +98,6 @@ design has them. They are in the stitches, and for pull compensation the sides o
 
 - In 107 different files all objects of type 0x64, 0x65, 0x67 and 0x69 come out byte for byte the same when they are read and written again; so do
   0x66 without the extra curve.
+- Written files were taken apart by a second parser, and sewn again from only their outlines, directions, starts, ends and settings. That gives the
+  stitches in the file in 51 of 56 designs. It shows that shapes and stitches belong together, not that Chroma reads them the same way.
 - The one thing that is missing: **nobody has opened a written file in Chroma.** If you can, please [say how it went](https://github.com/restitcher/restitcher-plugin-rde/issues).

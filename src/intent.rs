@@ -144,10 +144,12 @@ impl Out<'_> {
     /// A satin with its two sides from the file.
     fn column(&mut self, o: &Source, sides: &[Vec<Node>; 2], columns: &[Column]) {
         // The underlay can zigzag too, with fewer stitches. For a short satin: twice across for every step along the side.
-        let main = columns.iter().max_by_key(|c| c.stitches).and_then(Column::spacing);
-        let spacing = main.unwrap_or_else(|| 2.0 * between(sides).area / thread::used(&o.stitches).max(0.1)).clamp(0.1, 5.0);
-        // Where a wide satin is split, the only stitches from side to side are the underlay.
-        let spacing = o.density.filter(|d| spacing > 2.0 * d).unwrap_or(spacing);
+        let main = columns.iter().max_by_key(|c| c.stitches);
+        let spacing = main.and_then(Column::spacing).unwrap_or_else(|| 2.0 * between(sides).area / thread::used(&o.stitches).max(0.1)).clamp(0.1, 5.0);
+        // Where a wide satin is split, the only stitches from side to side are the underlay. Only then the setting is better than the stitches:
+        // in petals and other fans Chroma sews much less than it says.
+        let split = main.is_some_and(|c| c.stitches * 3 < o.stitches.len());
+        let spacing = o.density.filter(|d| split && spacing > 2.0 * d).unwrap_or(spacing);
         let [a, b] = sides.each_ref().map(|s| drawn(s));
         let rungs = directions(&o.stitches, [&a, &b]).into_iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
         self.satin(o, [curve(&sides[0]), curve(&sides[1])], rungs, Some(spacing), &["rungs", "stitch.spacing_mm", "underlay"]);

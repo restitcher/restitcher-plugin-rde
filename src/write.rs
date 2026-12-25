@@ -6,7 +6,7 @@ use crate::pack::*;
 use embroidery_intent::{Document, Kind, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlay, UnderlayKind, Underlays, Warning};
 use embroidery_sew::{settle, sew, How, Part};
 use plugin_common::column::moved;
-use plugin_common::geometry::{along, length, on_rails, parse, Matrix, Path as Drawn, Seg};
+use plugin_common::geometry::{along, length, parse, Matrix, Path as Drawn, Seg};
 use plugin_common::pairs::paired;
 use std::collections::BTreeMap;
 
@@ -148,7 +148,7 @@ fn shape(part: &Part, cut: [bool; 2], notes: &mut Notes) -> Option<(u8, Shape)> 
         _ => &[],
     };
     let (tag, mut shape) = match o.kind {
-        ObjectKind::Satin => (COLUMN, column(o, s, under, notes)?),
+        ObjectKind::Satin => (COLUMN, column(part, s, under, notes)?),
         ObjectKind::Fill => (AREA, area(part, s, under, notes)?),
         ObjectKind::Run => (LINE, run(o, s, notes)?),
         _ => return None,
@@ -233,8 +233,11 @@ fn underlay(o: &Object, under: &[Underlay], settings: &mut Settings, notes: &mut
     }
 }
 
-/// Along a line, half of the width away on both sides.
-fn band(d: &Drawn, half: f64) -> Option<[Drawn; 2]> {
+/// A corner, not a bend in a curve: about 30 degrees.
+const SHARP: f64 = 0.5;
+
+/// Along a line, this far away on both sides.
+fn band(d: &Drawn, away: [f64; 2]) -> Option<[Drawn; 2]> {
     let mut p = d.points();
     p.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6);
     let n = p.len();
@@ -246,37 +249,88 @@ fn band(d: &Drawn, half: f64) -> Option<[Drawn; 2]> {
         let l = (b[0] - a[0]).hypot(b[1] - a[1]);
         [(b[0] - a[0]) / l, (b[1] - a[1]) / l]
     };
-    let side = |sign: f64| {
-        let points: Vec<Point> = (0..n).map(|i| {
+    // Both sides get the same number of points. In a sharp corner the outer side goes around it, and the inner side waits in its corner.
+    let side = |far: f64| {
+        let mut points: Vec<Point> = vec![];
+        for (i, at) in p.iter().enumerate() {
             let before = if i > 0 { way(i - 1) } else if d.closed { way(n - 2) } else { way(0) };
             let after = if i + 1 < n { way(i) } else if d.closed { way(0) } else { way(n - 2) };
-            let sum = [before[0] + after[0], before[1] + after[1]];
-            let l = sum[0].hypot(sum[1]).max(0.5); // where it turns back sharply the corner doesn't stick out
-            let far = sign * half * 2.0 / l;
-            [p[i][0] + sum[1] / l * far, p[i][1] - sum[0] / l * far]
-        }).collect();
+            let bend = (before[0] * after[1] - before[1] * after[0]).atan2(before[0] * after[0] + before[1] * after[1]);
+            let steps = if bend.abs() < SHARP { 0 } else { (bend.abs() / 0.2).ceil() as usize };
+            let from = before[1].atan2(before[0]);
+            if steps > 0 && (bend > 0.0) == (far > 0.0) {
+                points.extend((0..=steps).map(|k| from + bend * k as f64 / steps as f64).map(|t| [at[0] + t.sin() * far, at[1] - t.cos() * far]));
+            } else {
+                let sum = [before[0] + after[0], before[1] + after[1]];
+                let l = sum[0].hypot(sum[1]).max(0.5);
+                let corner = [at[0] + sum[1] / l * far * 2.0 / l, at[1] - sum[0] / l * far * 2.0 / l];
+                points.extend(std::iter::repeat_n(corner, steps + 1));
+            }
+            if i == 0 && d.closed {
+                points.drain(..steps); // that corner comes at the end
+            }
+        }
         Drawn { start: points[0], segs: points[1..].iter().map(|p| Seg::Line(*p)).collect(), closed: d.closed }
     };
-    Some([side(1.0), side(-1.0)])
+    Some([side(away[0]), side(-away[1])])
 }
 
-fn column(o: &Object, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Option<Shape> {
-    let mut rungs = o.rungs.clone();
-    let [mut a, mut b] = match &o.rails {
-        Some(r) => [line(&r[0])?, line(&r[1])?],
-        None => band(&line(o.center.as_ref()?)?, o.width_mm? / 2.0)?,
+/// The places on both sides that belong together, for sides that were drawn point by point: only those without which walking evenly would
+/// be more than a little off.
+fn together(a: &Drawn, b: &Drawn) -> Vec<[f32; 2]> {
+    let far = |d: &Drawn| {
+        let line = d.points();
+        let full = length(&line).max(1e-9);
+        let mut sum = 0.0;
+        let steps = line.windows(2).map(|w| {
+            sum += length(w);
+            sum / full
+        });
+        (std::iter::once(0.0).chain(steps).collect::<Vec<f64>>(), full)
     };
-    // No setting for pull compensation was found; the stitches always end on the outline. So the sides move out.
-    let [u, v] = s.pull_mm.unwrap_or_default();
-    let [pu, pv] = s.pull_percent.unwrap_or_default().map(|p| p / 100.0);
-    if [u, v, pu, pv].iter().any(|v| v.abs() > 1e-6) {
-        let texts = [a.text(), b.text()];
-        if let Some((sides, lines)) = moved(&texts, &rungs, |wide| [u + pu * wide, v + pv * wide]) {
-            [a, b] = [line(&sides[0])?, line(&sides[1])?];
-            rungs = lines;
-            notes.only_sewn(o, true, "pull compensation has no known setting; the sides of these satins are farther apart instead");
+    let ((p, long), (q, wide)) = (far(a), far(b));
+    let last = p.len().min(q.len()) - 1;
+    let mut keep = vec![];
+    let mut todo = vec![(0, last)];
+    while let Some((from, to)) = todo.pop() {
+        let off = |i: usize| {
+            let t = if p[to] > p[from] { (p[i] - p[from]) / (p[to] - p[from]) } else { 0.5 };
+            (q[from] + (q[to] - q[from]) * t - q[i]).abs() * wide.max(long)
+        };
+        if let Some(i) = (from + 1..to).max_by(|x, y| off(*x).total_cmp(&off(*y))).filter(|i| off(*i) > 0.1) {
+            keep.push(i);
+            todo.extend([(from, i), (i, to)]);
         }
     }
+    keep.sort_unstable();
+    keep.into_iter().map(|i| [p[i] as f32, q[i] as f32]).collect()
+}
+
+fn column(part: &Part, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Option<Shape> {
+    let o = part.object;
+    let mut rungs = o.rungs.clone();
+    // No setting for pull compensation was found; the stitches always end on the outline. So the sides move out.
+    let pull = s.pull_mm.unwrap_or_default();
+    let more = s.pull_percent.unwrap_or_default().map(|p| p / 100.0);
+    let pulled = pull.iter().chain(&more).any(|v| v.abs() > 1e-6);
+    notes.only_sewn(o, pulled, "pull compensation has no known setting; the sides of these satins are farther apart instead");
+    // A line with a width: which points of its two sides belong together is known from the start.
+    let mut known = None;
+    let [mut a, mut b] = if let Some(r) = &o.rails {
+        let sides = [line(&r[0])?, line(&r[1])?];
+        match moved(&[sides[0].text(), sides[1].text()], &rungs, |wide| [0, 1].map(|i| pull[i] + more[i] * wide)).filter(|_| pulled) {
+            Some((sides, lines)) => {
+                rungs = lines;
+                [line(&sides[0])?, line(&sides[1])?]
+            }
+            None => sides,
+        }
+    } else {
+        let wide = o.width_mm?;
+        let two = band(&line(o.center.as_ref()?)?, [0, 1].map(|i| (wide / 2.0 + pull[i] + more[i] * wide).max(0.02)))?;
+        known = Some(together(&two[0], &two[1]));
+        two
+    };
     if a.closed && b.closed {
         // Both start at the same line across, and end there.
         (a, b) = paired(&a, &b, &rungs, true);
@@ -287,9 +341,25 @@ fn column(o: &Object, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Opti
             side.closed = false;
         }
     }
+    // The first side starts where the first stitch is. If the last one is there too, the program goes there and back; files say so with 0 at the end.
+    let far = |p: Point, q: Point| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let wide = (0..=20).map(|k| f64::from(k) / 20.0).map(|t| far(place(&a, t), place(&b, t))).fold(0.0, f64::max);
+    let near = |n: &Point| [&a, &b].iter().any(|s| s.points().windows(2).any(|w| off(*n, [w[0], w[1]]) <= wide));
+    // What comes before it on the way from the last object isn't the start.
+    let first = part.needles.iter().map(|n| n.at).find(near).unwrap_or(part.needles[0].at);
+    let last = part.needles[part.needles.len() - 1].at;
+    if far(first, end(&a)).min(far(first, end(&b))) < far(first, a.start).min(far(first, b.start)) {
+        (a, b) = (a.reversed(), b.reversed());
+        known = known.map(|k| k.into_iter().rev().map(|l| l.map(|t| 1.0 - t)).collect());
+    }
+    if far(first, b.start) < far(first, a.start) {
+        (a, b) = (b, a);
+        rungs.iter_mut().for_each(|r| r.reverse());
+        known.iter_mut().flatten().for_each(|l| l.reverse());
+    }
     let (p, q) = (a.points(), b.points());
-    let mut lines: Vec<[f32; 2]> = rungs.iter().map(|r| on_rails(r, &p, &q)).map(|r| [share(r[0], &p), share(r[1], &q)]).collect();
-    lines.sort_by(|x, y| (x[0] + x[1]).total_cmp(&(y[0] + y[1])));
+    let mut lines = known.unwrap_or_else(|| rungs.iter().map(|r| [share(r[0], &p), share(r[1], &q)]).collect());
+    lines.sort_by(|x, y| x[0].total_cmp(&y[0]).then(x[1].total_cmp(&y[1])));
     let mut kept = vec![[0.0f32; 2]];
     for l in lines {
         // The first one is at the start, and none at the end; lines that cross each other can't both be right.
@@ -298,6 +368,8 @@ fn column(o: &Object, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Opti
             kept.push(l);
         }
     }
+    let away = |line: &[Point]| line.windows(2).map(|w| off(last, [w[0], w[1]])).fold(f64::MAX, f64::min);
+    let closer = away(&q) <= away(&p);
     let mut settings = Settings::new(false);
     settings.set(at::DENSITY, (number(&s.spacing_mm) * 10.0) as f32);
     settings.0[at::SHORT] = u8::from(s.short_stitch_inset != Some(0.0));
@@ -307,11 +379,28 @@ fn column(o: &Object, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Opti
     Some(Shape {
         outlines: vec![outline(&a), outline(&b)],
         lines: kept.into_iter().map(|[a, b]| (Place(0, a), Place(1, b), 1)).collect(),
-        start: Place(0, 0.0),
-        end: Place(1, 1.0),
+        start: Place(0, end_or(first, &p, wide)),
+        end: if closer { Place(1, end_or(last, &q, wide)) } else { Place(0, end_or(last, &p, wide)) },
         settings,
         pattern: satin_pattern(),
     })
+}
+
+/// The point at a share of the way along a side.
+fn place(side: &Drawn, t: f64) -> Point {
+    let line = side.points();
+    plugin_common::geometry::at(t * length(&line), &line)
+}
+
+/// Where on a side a stitch is. Nearly always that is exactly its start or its end, and in between only where the stitch is farther from
+/// both than the satin is wide.
+fn end_or(stitch: Point, line: &[Point], wide: f64) -> f32 {
+    let far = |p: Point| (p[0] - stitch[0]).hypot(p[1] - stitch[1]);
+    let (start, end) = (far(line[0]), far(line[line.len() - 1]));
+    if start.min(end) > wide + 0.5 {
+        return share(stitch, line);
+    }
+    if end <= start { 1.0 } else { 0.0 }
 }
 
 const CHANGES: &str = "a spacing that changes on the way is in the stitches; the setting has one number";

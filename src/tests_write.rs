@@ -93,6 +93,19 @@ fn a_satin_comes_back() {
     assert!((number(&o.stitch.as_ref().unwrap().spacing_mm) - 0.4).abs() < 0.03);
 }
 
+/// Both ends are where the needle is, whichever way it is sewn.
+#[test]
+fn a_satin_starts_and_ends_where_its_stitches_do() {
+    let way = |from: [f64; 2], to: [f64; 2]| json!({"id": "d", "type": "satin", "thread": "red", "rails": ["M 0,0 L 30,0", "M 0,2 L 30,2"], "entry": from, "exit": to});
+    for (from, to) in [([0.0, 1.0], [30.0, 1.0]), ([30.0, 1.0], [0.0, 1.0])] {
+        let w = written(&doc(json!([way(from, to)])));
+        let (i, s) = (&w.items[0], w.items[0].shape.as_ref().unwrap());
+        let near = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 15.0;
+        let (start, stop) = (&s.outlines[usize::from(s.start.0)], &s.outlines[usize::from(s.end.0)]);
+        assert!(near(start[0].at, i.stitches[0].0) && near(stop[stop.len() - 1].at, i.stitches[i.stitches.len() - 1].0), "{from:?}");
+    }
+}
+
 /// Only its underlay goes from side to side in one stitch.
 #[test]
 fn a_split_satin_has_the_spacing_of_what_is_on_top() {
@@ -165,6 +178,23 @@ fn rings_borders_and_pull() {
     let y = |k: usize| f64::from(shapes[1].outlines[k][0].at[1]) / 10.0;
     assert!(((y(0) - y(1)).abs() - 3.4).abs() < 0.01);
     assert!(w.warnings.iter().any(|w| w.message.contains("pull compensation")));
+}
+
+/// In a bend the outer side is longer: without lines across, a point in the middle of one side would belong to a wrong one on the other.
+#[test]
+fn a_border_with_bends_says_what_belongs_together() {
+    let border = json!({"id": "b", "type": "satin", "thread": "red", "center": "M 0,0 L 40,0 L 40,10 L 10,10 L 10,20", "width_mm": 4});
+    let w = written(&doc(json!([border])));
+    let s = w.items[0].shape.as_ref().unwrap();
+    assert!(s.lines.len() >= 3, "{:?}", s.lines);
+    assert!(s.lines.iter().any(|l| (l.0 .1 - l.1 .1).abs() > 0.02), "{:?}", s.lines);
+    // a star: the inner side is much shorter, and its corners almost touch
+    let star = json!({"id": "b", "type": "satin", "thread": "red", "center": "M 0,-10 L 3,-3 L 10,-3 L 4,2 L 6,9 L 0,5 L -6,9 L -4,2 L -10,-3 L -3,-3 Z", "width_mm": 4});
+    let w = written(&doc(json!([star])));
+    let s = w.items[0].shape.as_ref().unwrap();
+    let far = s.outlines.iter().flatten().map(|n| n.at[0].hypot(n.at[1])).fold(0.0, f32::max);
+    assert!((110.0..140.0).contains(&far), "no corner sticks out: {far}");
+    assert!(s.lines.len() >= 6 && s.lines.is_sorted_by(|x, y| x.0 .1 <= y.0 .1 && x.1 .1 <= y.1 .1), "{:?}", s.lines);
 }
 
 #[test]
