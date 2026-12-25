@@ -1,9 +1,13 @@
 # restitcher-plugin-rde
 
-Moves Chroma designs (`.rde`) to other embroidery programs. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
+Moves Chroma designs (`.rde`) to other embroidery programs, and designs from other programs to Chroma. A plugin for [Restitcher](https://github.com/restitcher/restitcher).
 
 > **No affiliation.** This is an independent project. It is not affiliated with, endorsed by or supported by Ricoma, the maker of Chroma, or any
 > other company. Names and trademarks belong to their owners and are only used to say which files are meant.
+
+> **Writing `.rde` files is new and has not been tested in Chroma yet.** We don't have the program. The files follow everything we could learn from
+> real ones, but nobody has loaded one so far. Look at the design in Chroma before you sew it, keep your original, and please
+> [tell us](https://github.com/restitcher/restitcher-plugin-rde/issues) whether it worked: which version of Chroma, and what looked wrong.
 
 For your own designs and for designs you may edit.
 
@@ -23,23 +27,34 @@ The downloads are not signed. `SHA256SUMS.txt` on the release page shows whether
 ## What comes over
 
 - **Fills, satins and lines** as shapes you can edit and resize, in the order they are sewn, with their threads and trims.
-- **Measured from the stitches,** because it isn't known where Chroma keeps these settings: spacing, stitch length, row angle and the directions in a
-  satin. They are marked as guessed.
+- **Measured from the stitches,** not taken from Chroma's settings: spacing, stitch length, row angle and the directions in a satin. They are marked as
+  guessed.
 - **Lettering and other objects without an outline** get their edges from their stitches. They sew right, but are rougher to edit.
 
-Not read: underlay, pull compensation and Chroma's other settings. Objects of one to three stitches are left out. Restitcher tells you about both.
+Not read: underlay, pull compensation, how often a line is sewn, and Chroma's other settings. Objects of one to three stitches are left out. Restitcher tells you about both.
 
-It only reads; it can't save `.rde` files. How the files are put together is in [`src/file.rs`](src/file.rs). It was worked out from sample files; no
-part of Chroma or its manuals is used. The samples are not in this repository: the files for the tests are built in code.
+### To Chroma
+
+- **Satins, fills, lines and loose stitches,** each with its outline, its settings and its stitches, in order, with threads, cuts and stops.
+  Lettering comes as the shapes of its letters.
+- **Settings:** density, stitch length, row angle, directions in a satin, underlay, start and end, and whether the thread is secured.
+- **Only in the stitches,** because it isn't known where Chroma keeps them: pull compensation of fills, split satins, lines sewn more than once, and
+  patterns. They are lost if Chroma makes the stitches anew. Restitcher lists the objects.
+
+How the files are put together, and how sure each part is, is in [`FORMAT.md`](FORMAT.md). It was worked out from sample files; no part of Chroma or its
+manuals is used. The samples are not in this repository: the files for the tests are built in code.
 
 ## How well it does
 
-Restitcher has a [bar for plugins](https://github.com/restitcher/restitcher/blob/main/docs/PLUGINS.md#the-bar): at least five different designs, sewn before
+**Reading.** Restitcher has a [bar for plugins](https://github.com/restitcher/restitcher/blob/main/docs/PLUGINS.md#the-bar): at least five different designs, sewn before
 and after, have to pass `restitcher compare`. This plugin passes it for reading (December 2026): 15 of 16 designs from 1,500 to 17,600 stitches,
 converted to Ink/Stitch and compared with Chroma's own stitches. The last one missed by a hair, with nothing to see. The designs are private, so
 they aren't here.
 
 Expect small differences: up to 25% more thread in designs with many small satins, because Ink/Stitch adds its own underlay, and more trims.
+
+**Writing.** 56 free designs made with Embrilliance were written as `.rde` (December 2026). The stitches in all 56 pass `restitcher compare` against what
+was meant to be sewn, and 53 pass against the stitches of the original program. This says nothing about Chroma itself: see above.
 
 ## Tests
 

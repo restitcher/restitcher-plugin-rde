@@ -1,0 +1,100 @@
+# How a `.rde` file is put together
+
+Worked out from 127 different sample files (19,198 objects), by comparing their settings with their own stitches. No part of Chroma or its
+manuals was used. 107 of the files are version 21, 20 are version 19. This plugin reads both and writes 21.
+
+How sure something is:
+
+- **measured**: the number was compared with the stitches of many objects, and it fits.
+- **seen**: it is the same, or goes along with something visible, in the samples. Nobody has measured what it does.
+- **guessed**: it would make sense.
+- **usual**: not known. New files get the value that most samples have.
+
+Numbers are little-endian. Lengths are in 0.1 mm, y points down. A text is a u32 length and UTF-16.
+
+## Head, 0xa0 bytes
+
+| At | What | How sure |
+|---|---|---|
+| 0x00 | `HE`, u16 version | seen |
+| 0x04 | u32 needle points in all objects together | measured, exact |
+| 0x08 | u32 threads that are used (the list can have more) | measured in 105 of 107 |
+| 0x0c | u32 width, u32 height of the stitches | measured, within 1 |
+| 0x3a | 1 | usual (85 of 107) |
+
+The rest is 0. 0,0 is most likely the middle of the hoop (guessed from section 0x0a).
+
+## Sections
+
+From 0xa0 to the end: u8 tag, u32 length, content. The order is always 1, 2, 3, 5 - 0x0c, 4, 0x0d - 0x11, then the objects in sewing order.
+
+| Tag | What | How sure |
+|---|---|---|
+| 0x01 | a picture of the design, a BMP of 90 x 90 pixels with 24 bits | seen. The plugin draws its own |
+| 0x02 | threads: u32 count, then red, green, blue, 0, three texts (number, name, maker), `00 28 00 00` | seen; the last four bytes: usual |
+| 0x0a | 1, -1270, -1270, 1270, 1270 | usual; a square of 254 mm, guessed: the hoop |
+| 0x64 - 0x6a | objects | below |
+| others | mostly zeros, the same in all samples or in most | usual; the numbers are in `src/pack.rs` |
+
+Sections 4 to 6 can hold names and paths from the computer a design was made on. The plugin writes them empty.
+
+## Objects
+
+0x64 has only stitches, 0x65 is a column, 0x66 an area, 0x67 a line. 0x68 - 0x6a are rare and not written.
+
+The content is mixed: every byte XOR the next number of `n = n * 1103515245 + 12345`, of which bits 16 to 23 count. `n` starts as the length of the
+content.
+
+| What | How sure |
+|---|---|
+| u16 thread, u32 count, then for each needle point: f32 x, f32 y, u8 flag | measured |
+| flag 2: the thread is cut after this point | measured against Chroma's own DST files, 1146 of 1157 |
+| flag 4: the first point of a new thread, with two more bytes 0 | seen, always for a new thread; in half of the files also for the first |
+| other flags (1, 9, 22) | not known, not written |
+| text: name | seen |
+| u32, 0 in three of four objects | usual |
+| u32 2, u8 0, u32 1, u8 0 | seen, always. An object without a shape ends here |
+| u8 the tag again, u32 number of outlines | seen |
+| each outline: u32 nodes; each node: u8 corner, u8 0x80 = without handles, point, [handle before, handle after] | seen; corner: nodes with 0 never have a bend between their handles |
+| u32 number of lines across; each: u16 outline, f32 place, u16 outline, f32 place, u8 1 (seldom 2) | measured; the last byte: usual |
+| start and end: u32 outline, f32 place | measured |
+| u32 622, the settings | below |
+| u32 0, text `100`, u32 0, text `100` | usual |
+| u32 count, f32 numbers, text: the pattern | seen: `Satin`, `Tatami` with 25, `Random`, `Brick`, `Corn`, `Smooth` |
+| u32 0, u32 nodes of one more curve, seldom there, u32 0 | seen; guessed: bent rows. Always none in new files |
+| text `100`, 8 bytes 0, text `100`, u32 0 | usual |
+
+A closed outline ends in the point it starts from. A *place* is how far along the outline something is, as a share of its length.
+
+- **Column:** two outlines that run the same way. The first line across joins their starts (6503 of 6539), the others say how the stitches lie.
+  It starts at place 0 of the first side and ends at place 1. The stitches end exactly on the sides.
+- **Area:** the first outline, then holes. One line across; its angle is the angle of the rows (median 1 degree off).
+- **Line:** no lines across; from place 0 to place 1.
+- **Tatami, 25:** every row starts 25% of a stitch farther along than the one before. Measured for 25; that other numbers work the same is guessed.
+
+### Settings, 622 bytes
+
+| At | What | How sure |
+|---|---|---|
+| 0 | f32 density. Satins: distance on the same side (1.03 - 1.07 times that). Fills: distance to the next row but one | measured |
+| 4 | f32 stitch length of lines | measured |
+| 9 | f32 stitch length in the rows of a fill | measured, exact |
+| 18, 19 | u8 the thread is secured at the start, at the end | measured |
+| 25 | u8 underlay: 0 none, 2 center line and zigzag inside the edges, 4 zigzag up to the edges, 8 rows across a fill | seen in pictures |
+| 26 | f32 half the distance between the rows of underlay in a fill | measured for 20 and 50 |
+| 38 | f32 how far the underlay stays from the edge | measured for 2 and 6 |
+| 42 | f32 stitch length of the underlay | measured for 15 and 30 |
+| 47 | u8 shorter stitches inside of tight curves | seen |
+| 52, 67 | u8 0 satin, 2 rows | 52 measured, 67 seen |
+| 145, 181 | u8 5 and 1 in satins, 0 and 0 in fills | usual |
+| 335 | red, green, blue `ff a3 b1` | usual |
+| rest | `Settings::new` in `src/pack.rs` has all numbers that aren't 0 | usual |
+
+Not found: pull compensation, the split length of wide satins, how often a line is sewn. The plugin doesn't make up a place for them. It says so when a
+design has them. They are in the stitches, and for pull compensation the sides of a satin are moved.
+
+## How it was checked
+
+- In 107 different files all objects of type 0x64, 0x65, 0x67 and 0x69 come out byte for byte the same when they are read and written again; so do
+  0x66 without the extra curve.
+- The one thing that is missing: **nobody has opened a written file in Chroma.** If you can, please [say how it went](https://github.com/restitcher/restitcher-plugin-rde/issues).
