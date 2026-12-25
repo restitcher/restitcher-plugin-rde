@@ -114,9 +114,11 @@ fn threads(parts: &[Part], palette: &[Thread]) -> (Vec<Yarn>, Vec<u16>) {
         let t = p.object.thread.as_ref().and_then(|id| palette.iter().find(|t| t.id == *id)).cloned().unwrap_or_default();
         let hex = if t.hex.is_empty() { "#000000".into() } else { t.hex };
         let yarn = Yarn { hex, code: t.code.unwrap_or_default(), name: t.name.unwrap_or_default(), brand: t.brand.unwrap_or_default() };
-        let taken = out.last().copied().filter(|_| k > 0 && parts[k - 1].stop);
-        let known = list.iter().enumerate().position(|(i, y)| *y == yarn && taken != Some(i as u16));
-        out.push(known.unwrap_or_else(|| {
+        let last = out.last().map(|i| usize::from(*i));
+        let stopped = k > 0 && parts[k - 1].stop;
+        let same = last.filter(|i| !stopped && list[*i] == yarn);
+        let known = || list.iter().enumerate().position(|(i, y)| *y == yarn && (!stopped || last != Some(i)));
+        out.push(same.or_else(known).unwrap_or_else(|| {
             list.push(yarn);
             list.len() - 1
         }) as u16);

@@ -15,7 +15,9 @@
 //! u32 2, 1 byte, u32 1, 1 byte, the tag once more, u32 outlines      (missing in about a quarter of the objects)
 //!       each outline: u32 nodes, for each: 2 bytes, point, [handle before, handle after]    bit 7 of the 2nd byte = no handles
 //!       a closed outline ends where it starts, the others are open
-//! the settings, from 6e 02 00 00 on; 56 bytes further: 2 = sewn as a fill
+//! u32 lines across, each: u16 outline, f32 how far along it (0-1), the same for the other end, 1 byte
+//! u32 outline and f32 for the start, the same for the end
+//! the settings, from 6e 02 00 00 on; right behind it f32 density; 56 bytes further: 2 = sewn as a fill
 //! ```
 //!
 //! Points are in 0.1 mm, y down. This is what reading needs. `FORMAT.md` has the rest, `pack.rs` writes it.
@@ -62,6 +64,10 @@ pub struct Object {
     /// Every needle point, in mm.
     pub stitches: Vec<Point>,
     pub outlines: Vec<Vec<Node>>,
+    /// The file says that both sides of this column start at the same end.
+    pub paired: bool,
+    /// The setting for how far apart the stitches are, in mm: in a satin on the same side.
+    pub density: Option<f64>,
     /// `None` if the file doesn't say it where we can find it.
     pub fill: Option<bool>,
 }
@@ -164,8 +170,9 @@ fn object(tag: u8, content: &[u8]) -> Option<Object> {
         }
     }
     let (name, outlines) = outlines(tag, &mut d).unwrap_or_default();
+    let (paired, density) = lines(d.clone()).unwrap_or_default();
     let fill = if outlines.is_empty() { None } else { is_fill(d.0) };
-    Some(Object { tag, thread, name, stitches, outlines, fill })
+    Some(Object { tag, thread, name, stitches, outlines, paired, density, fill })
 }
 
 /// The name and the outlines; `d` then stands behind them.
@@ -200,6 +207,21 @@ fn outline(d: &mut Data) -> Option<Vec<Node>> {
         nodes.push(Node { at, before, after });
     }
     Some(nodes)
+}
+
+/// Whether the first line across a column goes from the start of one side to the start of the other, and the first setting.
+fn lines(mut d: Data) -> Option<(bool, Option<f64>)> {
+    let count = d.number()?;
+    let mut paired = false;
+    for i in 0..count {
+        let mut place = || Some((u16::from_le_bytes(d.array()?), f32::from_le_bytes(d.array()?)));
+        let line = (place()?, place()?);
+        d.byte()?;
+        paired |= i == 0 && line == ((0, 0.0), (1, 0.0));
+    }
+    d.take(16)?; // start and end
+    let density = if d.array()? == SETTINGS { d.array().map(f32::from_le_bytes) } else { None };
+    Some((paired, density.map(|v| f64::from(v) / 10.0).filter(|v| (0.1..=5.0).contains(v))))
 }
 
 fn is_fill(rest: &[u8]) -> Option<bool> {

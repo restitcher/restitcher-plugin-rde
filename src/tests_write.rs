@@ -93,6 +93,23 @@ fn a_satin_comes_back() {
     assert!((number(&o.stitch.as_ref().unwrap().spacing_mm) - 0.4).abs() < 0.03);
 }
 
+/// Only its underlay goes from side to side in one stitch.
+#[test]
+fn a_split_satin_has_the_spacing_of_what_is_on_top() {
+    let wide = json!({"id": "w", "type": "satin", "thread": "red", "rails": ["M 0,0 L 60,0", "M 0,10 L 60,10"], "stitch": {"spacing_mm": 0.4, "split_mm": 4}, "underlay": [{"type": "zigzag", "spacing_mm": 3}]});
+    let [o] = &back(&written(&doc(json!([wide]))))[..] else { panic!() };
+    assert_eq!(number(&o.stitch.as_ref().unwrap().spacing_mm), 0.4);
+}
+
+/// Almost a circle: the start of each side is closer to the end of the other one than to its start.
+#[test]
+fn the_sides_of_a_bent_satin_stay_the_same_way() {
+    let bent = json!({"id": "c", "type": "satin", "thread": "red", "rails": ["M 0,0 L 20,0 L 20,20 L 0,20 L 0,1", "M 4,4 L 16,4 L 16,16 L 1,16 L 1,1"]});
+    let [o] = &back(&written(&doc(json!([bent]))))[..] else { panic!() };
+    let [a, b] = o.rails.as_ref().unwrap();
+    assert!(a.starts_with("M -10,-10 L 10,-10") && b.starts_with("M -6,-6 L 6,-6"), "{a} {b}");
+}
+
 #[test]
 fn a_fill_comes_back() {
     let w = written(&doc(json!([fill()])));
@@ -128,10 +145,10 @@ fn lines_and_loose_stitches() {
 #[test]
 fn cuts_stops_and_threads() {
     let at = |x: i32, thread: &str, after: &str| json!({"id": format!("o{x}"), "type": "run", "thread": thread, "after": after, "path": format!("M {x},0 L {},0", x + 10)});
-    let w = written(&doc(json!([at(0, "red", "sew"), at(10, "red", "trim"), at(20, "red", "stop"), at(30, "red", "auto"), at(40, "blue", "auto")])));
-    assert_eq!(w.items.iter().map(|i| i.thread).collect::<Vec<_>>(), [0, 0, 0, 1, 2]);
-    assert_eq!(w.items.iter().map(|i| i.stitches[0].1).collect::<Vec<_>>(), [4, 0, 0, 4, 4]);
-    assert_eq!(w.items.iter().map(|i| i.stitches.last().unwrap().1).collect::<Vec<_>>(), [0, 2, 2, 2, 2]);
+    let w = written(&doc(json!([at(0, "red", "sew"), at(10, "red", "trim"), at(20, "red", "stop"), at(30, "red", "sew"), at(40, "red", "auto"), at(50, "blue", "auto")])));
+    assert_eq!(w.items.iter().map(|i| i.thread).collect::<Vec<_>>(), [0, 0, 0, 1, 1, 2]);
+    assert_eq!(w.items.iter().map(|i| i.stitches[0].1).collect::<Vec<_>>(), [4, 0, 0, 4, 0, 4]);
+    assert_eq!(w.items.iter().map(|i| i.stitches.last().unwrap().1).collect::<Vec<_>>(), [0, 2, 2, 0, 2, 2]);
     assert!(w.items.iter().all(|i| i.stitches[..i.stitches.len() - 1].iter().all(|s| s.1 != CUT_AFTER)));
     assert_eq!(head(&w.bytes, 8), 3);
 }

@@ -116,7 +116,7 @@ impl Out<'_> {
         let turning: usize = columns.iter().map(|c| c.stitches).sum();
         let turns = turning as f64 >= SATIN * o.stitches.len() as f64;
         let fill = o.tag != LINE && o.fill.unwrap_or_else(|| !turns && thread::direction(&o.stitches).1 >= PARALLEL);
-        let sides = sides_of_column(&o.outlines, o.stitches[0]).filter(|_| o.tag == COLUMN);
+        let sides = sides_of_column(&o.outlines, o.paired, o.stitches[0]).filter(|_| o.tag == COLUMN);
         if let (Some(sides), false) = (&sides, fill) {
             return self.column(o, sides, &columns);
         }
@@ -146,6 +146,8 @@ impl Out<'_> {
         // The underlay can zigzag too, with fewer stitches. For a short satin: twice across for every step along the side.
         let main = columns.iter().max_by_key(|c| c.stitches).and_then(Column::spacing);
         let spacing = main.unwrap_or_else(|| 2.0 * between(sides).area / thread::used(&o.stitches).max(0.1)).clamp(0.1, 5.0);
+        // Where a wide satin is split, the only stitches from side to side are the underlay.
+        let spacing = o.density.filter(|d| spacing > 2.0 * d).unwrap_or(spacing);
         let [a, b] = sides.each_ref().map(|s| drawn(s));
         let rungs = directions(&o.stitches, [&a, &b]).into_iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
         self.satin(o, [curve(&sides[0]), curve(&sides[1])], rungs, Some(spacing), &["rungs", "stitch.spacing_mm", "underlay"]);

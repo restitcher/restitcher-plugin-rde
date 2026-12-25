@@ -100,15 +100,16 @@ pub fn reversed(nodes: &[Node]) -> Vec<Node> {
     nodes.iter().rev().map(|n| Node { at: n.at, before: n.after, after: n.before }).collect()
 }
 
-/// The two sides of a column, both the same way. `None` if there aren't two, or if they are closed.
-pub fn sides_of_column(outlines: &[Vec<Node>], first_stitch: Point) -> Option<[Vec<Node>; 2]> {
+/// The two sides of a column, both the same way. `None` if there aren't two, or if they are closed. `paired`: they are the same way in the
+/// file. Otherwise the ends that are closer to each other belong together; in a letter like B that would be wrong.
+pub fn sides_of_column(outlines: &[Vec<Node>], paired: bool, first_stitch: Point) -> Option<[Vec<Node>; 2]> {
     let [a, b] = outlines else { return None };
     if a.len() < 2 || b.len() < 2 || is_closed(a) || is_closed(b) {
         return None;
     }
     let ends = |n: &[Node]| [n[0].at, n[n.len() - 1].at];
     let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
-    let same = distance(a0, b0) + distance(a1, b1) <= distance(a0, b1) + distance(a1, b0);
+    let same = paired || distance(a0, b0) + distance(a1, b1) <= distance(a0, b1) + distance(a1, b0);
     let mut two = [a.clone(), if same { b.clone() } else { reversed(b) }];
     let from = |k: usize| two.iter().map(|n| distance(ends(n)[k], first_stitch)).fold(f64::MAX, f64::min);
     if from(1) < from(0) {
