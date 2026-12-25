@@ -1,45 +1,43 @@
-//! Reads Chroma designs (`.rde`). Written from sample files only.
+//! Reads and writes Chroma designs (`.rde`). Written from sample files only; how such a file is put together is in `FORMAT.md`.
 
 mod across;
 mod file;
 mod intent;
+mod pack;
 mod shape;
 mod thread;
+mod write;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_write;
 
+use embroidery_intent::{Document, Warning};
+use plugin_common::Plugin;
+use std::path::Path;
 use std::process::ExitCode;
 
-const INFO: &str = r#"{
+const INFO: &str = concat!(r#"{
   "contract": 1,
+  "version": ""#, env!("CARGO_PKG_VERSION"), r#"",
   "id": "rde",
   "name": "Chroma designs",
   "extensions": [".rde"],
   "reads": {"design": ["satin", "fill", "run"]},
-  "writes": {}
-}"#;
+  "writes": {"design": ["satin", "fill", "run", "manual"]}
+}"#);
+
+fn read(name: &Path) -> Result<Document, String> {
+    let data = std::fs::read(name).map_err(|e| format!("{}: {e}", name.display()))?;
+    intent::document(&file::parse(&data)?)
+}
+
+fn write(doc: &Document, name: &Path) -> Result<Vec<Warning>, String> {
+    let (bytes, warnings) = write::write(doc)?;
+    std::fs::write(name, bytes).map_err(|e| format!("{}: {e}", name.display()))?;
+    Ok(warnings)
+}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let done = match (words.first(), words.last()) {
-        (Some(&"info"), _) => Ok(INFO.to_string()),
-        (Some(&"read"), Some(name)) if words.len() > 1 => std::fs::read(name)
-            .map_err(|e| format!("{name}: {e}"))
-            .and_then(|data| file::parse(&data))
-            .and_then(|design| intent::document(&design))
-            .map(|doc| serde_json::to_string(&doc).expect("a document is always JSON")),
-        (Some(&"write"), _) => Err("Chroma files can only be read".into()),
-        _ => Err("use: info | read FILE".into()),
-    };
-    match done {
-        Ok(text) => {
-            println!("{text}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
-        }
-    }
+    Plugin { info: INFO, read: Some(read), write: Some(write), recognizes: None }.run()
 }

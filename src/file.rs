@@ -18,23 +18,23 @@
 //! the settings, from 6e 02 00 00 on; 56 bytes further: 2 = sewn as a fill
 //! ```
 //!
-//! Points are in 0.1 mm, y down. What the other settings mean isn't known.
+//! Points are in 0.1 mm, y down. This is what reading needs. `FORMAT.md` has the rest, `pack.rs` writes it.
 
 use embroidery_intent::Point;
 
 const TOO_SHORT: &str = "the file ends too early; is it complete?";
-const SECTIONS: usize = 0xa0;
-const THREADS: u8 = 0x02;
+pub const SECTIONS: usize = 0xa0;
+pub const THREADS: u8 = 0x02;
 pub const COLUMN: u8 = 0x65;
 pub const LINE: u8 = 0x67;
 const OBJECTS: std::ops::RangeInclusive<u8> = 0x64..=0x6a;
-const NEW_PATH: u8 = 4;
-const NO_HANDLES: u8 = 0x80;
+pub const NEW_PATH: u8 = 4;
+pub const NO_HANDLES: u8 = 0x80;
 const SETTINGS: [u8; 4] = [0x6e, 2, 0, 0];
 /// How far after the outlines the settings can start.
 const SETTINGS_WITHIN: usize = 300;
 const FILL_AT: usize = 56;
-const LONGEST_NAME: u32 = 64;
+pub const LONGEST_NAME: u32 = 64;
 /// 10 m; a number beyond it means that something else is stored here.
 const FARTHEST: f32 = 1e5;
 
@@ -75,28 +75,28 @@ pub struct Design {
 }
 
 #[derive(Clone)]
-struct Data<'a>(&'a [u8]);
+pub struct Data<'a>(pub &'a [u8]);
 
 impl<'a> Data<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let (part, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
         Some(part)
     }
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         self.take(N)?.try_into().ok()
     }
-    fn byte(&mut self) -> Option<u8> {
+    pub fn byte(&mut self) -> Option<u8> {
         self.array().map(|[b]| b)
     }
-    fn number(&mut self) -> Option<u32> {
+    pub fn number(&mut self) -> Option<u32> {
         self.array().map(u32::from_le_bytes)
     }
     fn point(&mut self) -> Option<Point> {
         let p = [self.array()?, self.array()?].map(f32::from_le_bytes);
         p.iter().all(|v| v.abs() < FARTHEST).then(|| p.map(|v| f64::from(v) / 10.0))
     }
-    fn text(&mut self) -> Option<String> {
+    pub fn text(&mut self) -> Option<String> {
         let n = usize::try_from(self.number()?).ok()?.checked_mul(2)?;
         let units: Vec<u16> = self.take(n)?.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         Some(String::from_utf16_lossy(&units).trim_matches(['\0', ' ']).to_string())

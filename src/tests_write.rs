@@ -1,0 +1,209 @@
+//! Designs drawn here, written and read back. Nothing comes from Chroma or its samples.
+
+use crate::pack::{at, unpack, Item, CUT_AFTER};
+use crate::{file, intent, write::write};
+use embroidery_intent::*;
+use serde_json::{json, Value};
+
+fn doc(objects: Value) -> Document {
+    let palette = json!([{"id": "blue", "hex": "#123456", "name": "Blue ä", "brand": "Maker", "code": "101"}, {"id": "red", "hex": "#ff0000"}]);
+    Document { palette: serde_json::from_value(palette).unwrap(), objects: serde_json::from_value(objects).unwrap(), ..Document::design("test") }
+}
+fn satin() -> Value {
+    json!({"id": "s", "type": "satin", "thread": "blue", "rails": ["M 0,0 L 20,0", "M 0,4 C 5,4 15,4 20,6"], "rungs": [[[10, 0], [9, 4.4]]],
+        "stitch": {"spacing_mm": 0.4}, "underlay": [{"type": "center"}, {"type": "zigzag", "inset_mm": 0.6}]})
+}
+fn fill() -> Value {
+    json!({"id": "f", "type": "fill", "thread": "red", "areas": [{"outline": "M 0,10 L 30,10 L 30,40 L 0,40 Z", "holes": ["M 10,20 L 20,20 L 20,30 L 10,30 Z"]}],
+        "stitch": {"spacing_mm": 0.25, "length_mm": 3.5, "angle_deg": 30, "stagger": 5}, "underlay": [{"type": "rows"}]})
+}
+fn run() -> Value {
+    json!({"id": "r", "type": "run", "thread": "red", "path": "M 0,50 L 20,50 L 20,60", "stitch": {"length_mm": 2}})
+}
+
+struct Written {
+    bytes: Vec<u8>,
+    warnings: Vec<Warning>,
+    items: Vec<Item>,
+}
+fn written(d: &Document) -> Written {
+    let (bytes, warnings) = write(d).unwrap();
+    let items = sections(&bytes).into_iter().filter(|s| s.0 >= 0x64).map(|(tag, c)| {
+        let content = file::mix(c);
+        let item = unpack(tag, &content).expect("every byte is where it belongs");
+        assert_eq!(item.bytes(), content);
+        item
+    }).collect();
+    Written { bytes, warnings, items }
+}
+fn sections(b: &[u8]) -> Vec<(u8, &[u8])> {
+    let (mut at, mut out) = (0xa0, vec![]);
+    while at < b.len() {
+        let size = u32::from_le_bytes(b[at + 1..at + 5].try_into().unwrap()) as usize;
+        out.push((b[at], &b[at + 5..at + 5 + size]));
+        at += 5 + size;
+    }
+    out
+}
+fn head(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn back(w: &Written) -> Vec<Object> {
+    let doc = intent::document(&file::parse(&w.bytes).unwrap()).unwrap();
+    assert_eq!(parse(&serde_json::to_string(&doc).unwrap()).as_ref(), Ok(&doc));
+    doc.objects.unwrap()
+}
+fn number(s: &Option<Size>) -> f64 {
+    s.as_ref().and_then(Size::value).unwrap()
+}
+
+#[test]
+fn the_head_belongs_to_the_rest() {
+    let w = written(&doc(json!([satin(), fill(), run()])));
+    assert_eq!(&w.bytes[..4], b"HE\x15\0");
+    assert_eq!(head(&w.bytes, 4) as usize, w.items.iter().map(|i| i.stitches.len()).sum::<usize>());
+    assert_eq!(head(&w.bytes, 8), 2);
+    let all: Vec<[f32; 2]> = w.items.iter().flat_map(|i| &i.stitches).map(|s| s.0).collect();
+    for k in [0, 1] {
+        let (low, high) = all.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
+        assert!((head(&w.bytes, 12 + 4 * k) as f32 - (high - low)).abs() <= 1.0);
+        assert!((low + high).abs() <= 1.0, "0,0 is the middle");
+    }
+    let order: Vec<u8> = sections(&w.bytes).iter().map(|s| s.0).collect();
+    assert_eq!(order, [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 4, 13, 14, 15, 16, 17, 0x65, 0x66, 0x67]);
+    let picture = sections(&w.bytes)[0].1;
+    assert_eq!((picture.len(), &picture[..2], head(picture, 2)), (24534, &b"BM"[..], 24534));
+    for color in [[0x56, 0x34, 0x12], [0, 0, 0xff]] {
+        assert!(picture[54..].chunks(272).any(|l| l.as_chunks::<3>().0.contains(&color)), "{color:?}");
+    }
+}
+
+#[test]
+fn a_satin_comes_back() {
+    let w = written(&doc(json!([satin()])));
+    let shape = w.items[0].shape.as_ref().unwrap();
+    assert_eq!((shape.outlines.len(), shape.lines.len(), shape.start.0, shape.start.1, shape.end.1), (2, 2, 0, 0.0, 1.0));
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.02, "{a} {b}");
+    near(shape.lines[1].0 .1, 0.5);
+    near(shape.settings.get(at::DENSITY), 4.0);
+    near(shape.settings.get(at::UNDER_INSET), 6.0);
+    assert_eq!([at::UNDERLAY, at::LOCK_START, at::LOCK_END, 52].map(|k| shape.settings.0[k]), [2, 1, 1, 0]);
+    let [o] = &back(&w)[..] else { panic!() };
+    assert_eq!((o.kind, o.rails.as_ref().unwrap()[1].contains('C')), (ObjectKind::Satin, true));
+    assert!((number(&o.stitch.as_ref().unwrap().spacing_mm) - 0.4).abs() < 0.03);
+}
+
+#[test]
+fn a_fill_comes_back() {
+    let w = written(&doc(json!([fill()])));
+    let shape = w.items[0].shape.as_ref().unwrap();
+    assert_eq!((w.items[0].tag, shape.outlines.len(), shape.lines.len()), (0x66, 2, 1));
+    assert_eq!([at::DENSITY, at::ROW_STITCH].map(|k| shape.settings.get(k)), [5.0, 35.0]); // every second row
+    assert_eq!([at::UNDERLAY, 52].map(|k| shape.settings.0[k]), [8, 2]);
+    assert_eq!(shape.pattern, ("Tatami".to_string(), vec![20.0]));
+    // the one line across is at the angle of the rows; both ends lie on the square
+    let place = |t: f32| {
+        let at = f64::from(t) * 120.0;
+        match (at / 30.0) as u32 { 0 => [at, 0.0], 1 => [30.0, at - 30.0], 2 => [90.0 - at, 30.0], _ => [0.0, 120.0 - at] }
+    };
+    let (a, b) = (place(shape.lines[0].0 .1), place(shape.lines[0].1 .1));
+    let angle = -(b[1] - a[1]).atan2(b[0] - a[0]).to_degrees();
+    assert!((angle.rem_euclid(180.0) - 30.0).abs() < 0.1, "{angle}");
+    let [o] = &back(&w)[..] else { panic!() };
+    assert_eq!((o.kind, o.areas.len(), o.areas[0].holes.len()), (ObjectKind::Fill, 1, 1));
+    let s = o.stitch.as_ref().unwrap();
+    assert!((s.angle_deg.unwrap() - 30.0).abs() < 3.0 && number(&s.length_mm) == 3.5, "{s:?}");
+}
+
+#[test]
+fn lines_and_loose_stitches() {
+    let loose = json!({"id": "m", "type": "manual", "name": "By hand", "thread": "blue", "points": [[0, 0], [3, 1], [6, 0], [9, 1], [15, 0]]});
+    let w = written(&doc(json!([run(), loose])));
+    assert_eq!(w.items.iter().map(|i| i.tag).collect::<Vec<_>>(), [0x67, 0x64]);
+    assert!(w.items[1].shape.is_none() && w.items[1].name == "By hand" && w.items[1].stitches.len() == 5);
+    assert_eq!(w.items[0].shape.as_ref().unwrap().settings.get(at::LINE_STITCH), 20.0);
+    assert_eq!(back(&w)[0].path.as_deref(), Some("M -10,20 L 10,20 L 10,30"));
+}
+
+#[test]
+fn cuts_stops_and_threads() {
+    let at = |x: i32, thread: &str, after: &str| json!({"id": format!("o{x}"), "type": "run", "thread": thread, "after": after, "path": format!("M {x},0 L {},0", x + 10)});
+    let w = written(&doc(json!([at(0, "red", "sew"), at(10, "red", "trim"), at(20, "red", "stop"), at(30, "red", "auto"), at(40, "blue", "auto")])));
+    assert_eq!(w.items.iter().map(|i| i.thread).collect::<Vec<_>>(), [0, 0, 0, 1, 2]);
+    assert_eq!(w.items.iter().map(|i| i.stitches[0].1).collect::<Vec<_>>(), [4, 0, 0, 4, 4]);
+    assert_eq!(w.items.iter().map(|i| i.stitches.last().unwrap().1).collect::<Vec<_>>(), [0, 2, 2, 2, 2]);
+    assert!(w.items.iter().all(|i| i.stitches[..i.stitches.len() - 1].iter().all(|s| s.1 != CUT_AFTER)));
+    assert_eq!(head(&w.bytes, 8), 3);
+}
+
+#[test]
+fn rings_borders_and_pull() {
+    let ring = json!({"id": "a", "type": "satin", "thread": "red", "rails": ["M 0,0 L 20,0 L 20,20 L 0,20 Z", "M 3,3 L 17,3 L 17,17 L 3,17 Z"], "rungs": [[[0, 0], [3, 3]], [[20, 0], [17, 3]], [[20, 20], [17, 17]], [[0, 20], [3, 17]]]});
+    let border = json!({"id": "b", "type": "satin", "thread": "red", "center": "M 0,40 L 30,40", "width_mm": 3, "stitch": {"pull_mm": [0.2, 0.2]}});
+    let w = written(&doc(json!([ring, border])));
+    let shapes: Vec<_> = w.items.iter().map(|i| i.shape.as_ref().unwrap()).collect();
+    for o in &shapes[0].outlines {
+        assert_eq!(o[0].at, o[o.len() - 1].at);
+    }
+    let y = |k: usize| f64::from(shapes[1].outlines[k][0].at[1]) / 10.0;
+    assert!(((y(0) - y(1)).abs() - 3.4).abs() < 0.01);
+    assert!(w.warnings.iter().any(|w| w.message.contains("pull compensation")));
+}
+
+#[test]
+fn it_always_says_that_nobody_tried_it() {
+    let w = written(&doc(json!([run()])));
+    assert_eq!(w.warnings.iter().map(|w| (w.code.as_str(), w.severity)).collect::<Vec<_>>(), [("not-tried-in-chroma", Severity::Info)]);
+    assert!(write(&doc(json!([]))).unwrap_err().contains("nothing in this design"));
+    let font = Document { kind: Kind::Font, ..Document::design("test") };
+    assert!(write(&font).unwrap_err().contains("a font can't"));
+}
+
+/// Shapes nobody draws on purpose. Always a file that can be read, or a message.
+#[test]
+fn strange_shapes() {
+    let strange = json!([
+        {"id": "a", "type": "satin", "rails": ["M 0,0 L 0,0", "M 1,1 L 1,1"]},
+        {"id": "b", "type": "satin", "center": "M 0,0 L 5,0 L 0,0", "width_mm": 2},
+        {"id": "c", "type": "fill", "areas": [{"outline": "M 0,0 L 10,0 L 20,0 Z"}]},
+        {"id": "d", "type": "fill", "areas": [{"outline": "M 0,0 L 10,10 L 10,0 L 0,10 Z"}], "stitch": {"angle_deg": 1e9, "stagger": 0}},
+        {"id": "e", "type": "run", "path": "M 5,5"},
+        {"id": "f", "type": "satin", "center": "M 0,0 C 0,10 10,10 10,0 Z", "width_mm": 30},
+        {"id": "g", "type": "run", "name": "𝄞".repeat(200), "path": "M 0,0 L 900,900"},
+    ]);
+    for o in strange.as_array().unwrap() {
+        if write(&doc(json!([o]))).is_ok() {
+            let w = written(&doc(json!([o])));
+            assert!(w.items.iter().flat_map(|i| &i.stitches).all(|s| s.0.iter().all(|v| v.is_finite())), "{o}");
+            for s in w.items.iter().filter_map(|i| i.shape.as_ref()) {
+                let numbers = s.lines.iter().flat_map(|l| [l.0 .1, l.1 .1]).chain([s.start.1, s.end.1]);
+                assert!({ let mut numbers = numbers; numbers.all(|t| (0.0..=1.0).contains(&t)) }, "{o}");
+            }
+            file::parse(&w.bytes).unwrap();
+        }
+    }
+    assert!(write(&doc(strange)).is_ok());
+}
+
+/// With real files, which are not in this repository: `RDE_SAMPLES=folder cargo test -- --ignored`. What is read is written byte for byte.
+#[test]
+#[ignore = "needs a folder with .rde files"]
+fn samples_stay_as_they_are() {
+    let folder = std::env::var("RDE_SAMPLES").unwrap();
+    let (mut same, mut other, mut files) = ([0; 8], [0; 8], 0);
+    for f in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "rde")) {
+        let b = std::fs::read(f).unwrap();
+        if b[2] != 21 {
+            continue;
+        }
+        files += 1;
+        for (tag, c) in sections(&b).into_iter().filter(|s| (0x64..=0x6a).contains(&s.0)) {
+            let content = file::mix(c);
+            let ok = unpack(tag, &content).is_some_and(|i| i.bytes() == content);
+            let list = if ok { &mut same } else { &mut other };
+            list[usize::from(tag - 0x64)] += 1;
+        }
+    }
+    println!("{files} files; objects 0x64 - 0x6a the same: {same:?}, not: {other:?}");
+    assert!(same.iter().sum::<i32>() > 0);
+}
