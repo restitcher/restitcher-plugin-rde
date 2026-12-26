@@ -2,6 +2,7 @@
 //! list for all letters together. Behind the letters are their characters, how far each was moved by hand, the font, and one matrix for all of them.
 
 use crate::file::{outline, rest, Across, Data, Node, Object, Settings, LINE};
+use crate::intent::FEWEST;
 use crate::shape::{distance, drawn, to_path, Shape};
 use embroidery_intent::Point;
 
@@ -15,8 +16,10 @@ const FAR: f64 = 3.0;
 const SAME_SIZE: f64 = 1.5;
 /// In the right place, the needle points are this close to their part on average. The rows of a satin can go 0.4 mm beyond the edge.
 const CLOSE: f64 = 0.35;
-/// Fewer needle points are not a satin.
-const FEWEST: usize = 4;
+/// Passing over a part costs as much as this many mm. Where two parts overlap, each should get some of the stitches.
+const SKIPPED: f64 = 4.0;
+/// Chroma leaves out parts that are too small. With more of them than this, it is the stitches that are shared wrongly.
+const LEFT_OUT: f64 = 0.1;
 
 struct Part {
     tag: u8,
@@ -48,16 +51,15 @@ pub fn parts(word: &Object, mut d: Data) -> Option<Vec<Object>> {
     let ends = shared(&parts, &word.stitches)?;
     let mut from = 0;
     let mut all = vec![];
+    let mut left_out = 0;
     for (p, to) in parts.into_iter().zip(ends) {
         let stitches = word.stitches[from..to].to_vec();
         from = to;
-        if p.tag != LINE && stitches.len() < FEWEST {
-            return None; // it would get lost
-        }
+        left_out += usize::from(p.tag != LINE && stitches.len() < FEWEST);
         let name = names[p.letter].to_string();
         all.push(Object { tag: p.tag, name, stitches, outlines: p.outlines, lines: p.lines, settings: settings.clone(), ..word.clone() });
     }
-    Some(all)
+    (left_out as f64 <= LEFT_OUT * all.len() as f64).then_some(all)
 }
 
 /// Those of the lettering count for all its letters.
@@ -159,23 +161,33 @@ fn shared(parts: &[Part], stitches: &[Point]) -> Option<Vec<usize>> {
         }
         r.lines.iter().map(|l| if l.len() < 2 { l.first().map_or(FAR, |q| distance(*q, p)) } else { to_path(p, l) }).fold(FAR, f64::min)
     };
+    // skip[k]: what it costs to pass over all parts before k.
+    let mut skip = vec![0.0];
+    skip.extend(regions.iter().scan(0.0, |sum, r| {
+        *sum += if r.is_line { 0.0 } else { SKIPPED };
+        Some(*sum)
+    }));
     // best[k]: the first needle points are shared among the parts up to k, and the last one is on k.
-    let mut best = vec![0.0; parts.len()];
+    let mut best = skip[..parts.len()].to_vec();
     let mut came = vec![0u16; parts.len() * stitches.len()];
     if parts.is_empty() || parts.len() > usize::from(u16::MAX) || stitches.is_empty() {
         return None;
     }
     for (i, p) in stitches.iter().enumerate() {
+        // The cheapest part to have come from, counted without what the parts up to it cost to pass over.
         let (mut least, mut at) = (f64::MAX, 0);
         for (k, r) in regions.iter().enumerate() {
-            if best[k] < least {
-                (least, at) = (best[k], k);
+            let (stayed, moved) = (best[k], least + skip[k]);
+            let here = if i > 0 && moved < stayed { (moved, at) } else { (stayed, k) };
+            if stayed - skip[k + 1] < least {
+                (least, at) = (stayed - skip[k + 1], k);
             }
-            best[k] = least + off(r, *p);
-            came[i * parts.len() + k] = at as u16;
+            best[k] = here.0 + off(r, *p);
+            came[i * parts.len() + k] = here.1 as u16;
         }
     }
-    let mut k = (0..parts.len()).min_by(|a, b| best[*a].total_cmp(&best[*b]))?;
+    let whole = |k: usize| best[k] + skip[parts.len()] - skip[k + 1];
+    let mut k = (0..parts.len()).min_by(|a, b| whole(*a).total_cmp(&whole(*b)))?;
     if best[k] / stitches.len() as f64 > CLOSE {
         return None;
     }

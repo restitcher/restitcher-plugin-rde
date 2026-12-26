@@ -15,7 +15,7 @@ use plugin_common::pairs::needed;
 use serde_json::json;
 
 /// Fewer needle points than this don't make an object.
-const FEWEST: usize = 4;
+pub const FEWEST: usize = 4;
 /// From this part of its stitches on, an object is a satin. The others are underlay and the way there.
 const SATIN: f64 = 0.25;
 /// Stitches this parallel are the rows of a fill.
@@ -45,7 +45,7 @@ pub fn document(design: &Design) -> Result<Document, String> {
     let mut before: Option<(&Source, usize)> = None; // with how many objects there were
     for (n, o) in design.objects.iter().enumerate() {
         if o.stitches.len() < FEWEST {
-            short += u32::from(!o.stitches.is_empty());
+            short += u32::from(!o.stitches.is_empty() || o.word.is_some() && o.tag != LINE);
             continue;
         }
         let from = out.objects.len();
@@ -71,7 +71,7 @@ pub fn document(design: &Design) -> Result<Document, String> {
     let guessed = out.objects.iter().filter(|o| matches!(o.underlay, Some(Underlays::Auto(_)))).count() as u32;
     out.warn(Severity::Lost, "underlay-unknown", "the underlay of these shapes can't be read; the next program chooses its own", guessed);
     out.warn(Severity::Changed, "shape-from-stitches", "the edges of these satins and lines come from their stitches", traced);
-    out.warn(Severity::Lost, "too-few-stitches", "objects of one to three stitches were left out", short);
+    out.warn(Severity::Lost, "too-few-stitches", "objects with less than four stitches were left out", short);
     out.warn(Severity::Lost, "object-unreadable", "objects that can't be read were left out", design.unreadable);
     let unknown = out.unknown_threads;
     out.warn(Severity::Changed, "color-unknown", "the thread isn't in the file's list; black is used", unknown);
