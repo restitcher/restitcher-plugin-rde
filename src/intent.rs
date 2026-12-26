@@ -41,9 +41,12 @@ pub fn document(design: &Design) -> Result<Document, String> {
     out.doc.source.app = Some("Chroma".into());
     let mut short = 0;
     let mut before: Option<(&Source, usize)> = None; // with how many objects there were
+    // One that is left out can end with a cut.
+    let mut cut = false;
     for (n, o) in design.objects.iter().enumerate() {
         if o.stitches.len() < FEWEST {
             short += u32::from(!o.stitches.is_empty() || o.word.is_some() && o.tag != LINE);
+            cut |= o.is_cut();
             continue;
         }
         let from = out.objects.len();
@@ -55,11 +58,12 @@ pub fn document(design: &Design) -> Result<Document, String> {
         let group = o.word.map(|w| format!("w{w}")).or((made > 1).then(|| format!("g{}", n + 1)));
         out.objects[from..].iter_mut().for_each(|part| part.group = group.clone());
         if let Some((last, end)) = before {
-            if last.thread == o.thread && last.is_cut() {
+            if last.thread == o.thread && (cut || last.is_cut()) {
                 out.objects[end - 1].after = Some(After::Trim);
             }
         }
         before = Some((o, out.objects.len()));
+        cut = false;
     }
     if out.objects.is_empty() {
         return Err("there is nothing in this design that can be sewn".into());

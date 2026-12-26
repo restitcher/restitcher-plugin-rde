@@ -218,6 +218,19 @@ fn threads(mut d: Data) -> Option<Vec<Thread>> {
     (0..count).map(|_| thread()).collect()
 }
 
+/// A lettering that has to be traced: traced in one go, the way over a cut would be sewn.
+fn between_cuts(o: Object) -> Vec<Object> {
+    let ends = o.cuts.iter().map(|c| c + 1).filter(|e| *e < o.stitches.len()).chain([o.stitches.len()]);
+    let mut from = 0;
+    ends.map(|to| {
+        let stitches = o.stitches[from..to].to_vec();
+        let cuts = if o.cuts.contains(&(to - 1)) { vec![to - 1 - from] } else { vec![] };
+        from = to;
+        Object { stitches, cuts, ..o.clone() }
+    })
+    .collect()
+}
+
 /// One object, or the parts of a lettering.
 fn object(tag: u8, content: &[u8]) -> Option<Vec<Object>> {
     let mut d = Data(content);
@@ -238,7 +251,7 @@ fn object(tag: u8, content: &[u8]) -> Option<Vec<Object>> {
         let word = Object { tag, thread, name, stitches, cuts, outlines: vec![], lines: vec![], settings: Settings::default(), fill: is_fill(d.0), guide: vec![], word: None };
         let shapes = shapes_of(behind);
         let settings = shapes.clone().and_then(rest).and_then(|r| r.settings).unwrap_or_default();
-        return Some(shapes.and_then(|d| parts(&word, d)).unwrap_or_else(|| vec![Object { fill: None, settings, ..word }]));
+        return Some(shapes.and_then(|d| parts(&word, d)).unwrap_or_else(|| between_cuts(Object { fill: None, settings, ..word })));
     }
     let fill = if outlines.is_empty() { None } else { is_fill(d.0) };
     let Rest { lines, settings, guide } = rest(d.clone()).filter(|_| !outlines.is_empty()).unwrap_or(Rest { lines: vec![], settings: None, guide: vec![] });

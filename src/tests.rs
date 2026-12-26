@@ -26,6 +26,8 @@ struct More {
     guide: Vec<P>,
     /// The thread is cut at the end.
     cut: bool,
+    /// And after these stitches.
+    cut_at: Vec<usize>,
     /// Other settings: place, bytes.
     set: Vec<(usize, Vec<u8>)>,
     /// A lettering: its letters.
@@ -89,7 +91,7 @@ impl Built {
         for (i, p) in self.stitches.iter().enumerate() {
             b.extend(point(*p));
             let last = i + 1 == self.stitches.len();
-            b.extend(if i == 0 { &[4, 7, 7][..] } else if last && self.more.cut { &[2] } else { &[0] });
+            b.extend(if i == 0 { &[4, 7, 7][..] } else if last && self.more.cut || self.more.cut_at.contains(&i) { &[2] } else { &[0] });
         }
         b.extend(text(self.name));
         b.extend([0; 4]);
@@ -373,6 +375,9 @@ fn order_threads_and_trims() {
     // the file decides, not how far it is
     assert_eq!(objects(&[line(), blue(500.0)])[0].after, Some(After::Auto));
     assert_eq!(objects(&[cut(near), line()])[0].after, Some(After::Trim));
+    // the cut of an object that is too small to keep
+    let tiny = cut(Built { stitches: vec![(0.0, 0.0), (5.0, 0.0)], ..line() });
+    assert_eq!(objects(&[line(), tiny, blue(500.0)])[0].after, Some(After::Trim));
 }
 
 #[test]
@@ -550,6 +555,12 @@ fn lettering_in_another_place_is_read_from_its_stitches() {
     other.stitches.iter_mut().filter(|p| p.0 > 199.0).for_each(|p| p.1 += 100.0);
     let doc = read(&design(&[other])).unwrap();
     assert!(doc.warnings.iter().any(|w| w.code == "shape-from-stitches"));
+    // cut between the letters: the way there is not sewn
+    let bar = |by: f32| zigzag(0.0, 41).into_iter().map(move |p| (p.0 + by, p.1));
+    let two = Built { tag: 0x68, stitches: bar(0.0).chain(bar(500.0)).collect(), outlines: vec![], fill: None, more: More { cut_at: vec![40], ..More::default() }, ..line() };
+    let all = objects(&[two]);
+    assert_eq!(kinds(&all), [ObjectKind::Satin; 2]);
+    assert_eq!(all[0].after, Some(After::Trim));
     // cut off anywhere, it still doesn't crash
     let whole = word().content();
     for end in (0..whole.len()).step_by(37) {
