@@ -40,6 +40,8 @@ const RAGGED: f64 = 0.6;
 
 /// In mm: a longer thread between two objects would have to be cut by hand, so it is not kept, even if the file has no cut there.
 const LONG: f64 = 12.0;
+/// In mm: a longer thread inside of an object is a way to somewhere else.
+const ONE_STITCH: f64 = 7.0;
 
 pub fn document(design: &Design) -> Result<Document, String> {
     let mut out = Out { design, doc: Document::design("rde"), objects: vec![], unknown_threads: 0 };
@@ -160,6 +162,11 @@ impl Out<'_> {
             return self.line(o, points(&line), &["type", "path", "stitch.length_mm"]);
         }
         if o.tag == LINE {
+            let several = o.outlines.iter().filter(|l| l.len() > 1).count() > 1;
+            if several && o.stitches.windows(2).all(|w| distance(w[0], w[1]) < ONE_STITCH) {
+                // Chroma goes back along lines it has sewn to get to the next one. As lines of their own they would have to be cut apart.
+                return self.line(o, points(&thread::simpler(&o.stitches, 0.08)), &["path", "stitch.length_mm"]);
+            }
             for l in o.outlines.iter().filter(|l| l.len() > 1) {
                 // The way it was drawn is not always the way it is sewn.
                 let turned = o.outlines.len() == 1 && distance(l[0].at, o.stitches[0]) > distance(l[l.len() - 1].at, o.stitches[0]) + 0.1;

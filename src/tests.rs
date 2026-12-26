@@ -674,3 +674,16 @@ fn a_fill_can_have_rows_far_apart() {
     let o = objects(&[with(wide, vec![(at::DENSITY, 40f32.to_le_bytes().to_vec())])]);
     assert_eq!((kinds(&o), &o[0].stitch.as_ref().unwrap().spacing_mm), (vec![ObjectKind::Fill], &Some(Size::Fixed(2.0))));
 }
+
+/// A T: along the bar, back to its middle, and down.
+#[test]
+fn lines_that_are_sewn_in_one_go_stay_one() {
+    let bar = (0..=10).map(|i| (30.0 * i as f32, 0.0));
+    let stitches: Vec<P> = bar.clone().chain((5..10).rev().map(|i| (30.0 * i as f32, 0.0))).chain((1..=10).map(|i| (150.0, 30.0 * i as f32))).collect();
+    let t = |stitches| Built { stitches, outlines: vec![vec![(0.0, 0.0), (300.0, 0.0)], vec![(150.0, 0.0), (150.0, 300.0)]], ..line() };
+    let one = objects(&[t(stitches)]);
+    assert_eq!((kinds(&one), one[0].path.as_deref()), (vec![ObjectKind::Run], Some("M 0,0 L 30,0 L 15,0 L 15,30")));
+    // with a long way between them they are two
+    let apart = bar.chain((0..=10).map(|i| (150.0, 200.0 + 30.0 * i as f32))).collect();
+    assert_eq!(kinds(&objects(&[t(apart)])), [ObjectKind::Run; 2]);
+}
