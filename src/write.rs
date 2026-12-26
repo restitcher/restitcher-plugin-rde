@@ -48,7 +48,8 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
     }
     let needles = || sewn.parts.iter().flat_map(|p| &p.needles).map(|n| n.at);
     let (low, high) = needles().fold(([f64::MAX; 2], [f64::MIN; 2]), |(l, h), p| ([0, 1].map(|i| l[i].min(p[i])), [0, 1].map(|i| h[i].max(p[i]))));
-    // 0,0 is most likely the middle of the hoop. Moved by whole steps of 0.1 mm, so that the points stay as exact as they were.
+    // 0,0 is most likely the middle of the hoop. Chroma sews every design there: its own DST files are centered, however far from 0,0 the design
+    // was drawn (70 of 70), so another place would be lost anyway. Moved by whole steps of 0.1 mm, so that the points stay as exact as they were.
     let middle = [0, 1].map(|i| ((low[i] + high[i]) * 5.0).round() / 10.0);
     let (threads, indexes) = threads(&sewn.parts, &settled.palette);
     let mut notes = Notes::default();
@@ -80,6 +81,7 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
         });
     }
     warnings.extend(notes.into_warnings());
+    warnings.extend(plugin_common::place::lost(doc, "Chroma"));
     warnings.push(Warning::new("not-tried-in-chroma", Severity::Info, None, NOT_TRIED));
     Ok((file(&threads, &items), warnings))
 }

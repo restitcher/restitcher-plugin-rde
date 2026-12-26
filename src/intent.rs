@@ -72,6 +72,7 @@ pub fn document(design: &Design) -> Result<Document, String> {
     out.warn(Severity::Lost, "object-unreadable", "objects that can't be read were left out", design.unreadable);
     let unknown = out.unknown_threads;
     out.warn(Severity::Changed, "color-unknown", "the thread isn't in the file's list; black is used", unknown);
+    // No `hoop_center`, wherever it was drawn: Chroma puts every design in the middle when it is sewn.
     out.doc.objects = Some(out.objects);
     Ok(out.doc)
 }

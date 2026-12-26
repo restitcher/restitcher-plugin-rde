@@ -22,7 +22,7 @@ Numbers are little-endian. Lengths are in 0.1 mm, y points down. A text is a u32
 | 0x0c | u32 width, u32 height of the stitches | measured, within 1 |
 | 0x3a | 1 | usual (85 of 107) |
 
-The rest is 0. 0,0 is most likely the middle of the hoop (guessed from section 0x0a).
+The rest is 0. 0,0 is most likely the middle of the hoop (guessed from section 0x0a). Where a design lies says nothing about its place on the hoop: Chroma puts every design in the middle when it exports it.
 
 ## Sections
 
