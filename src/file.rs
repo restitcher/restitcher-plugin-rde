@@ -22,6 +22,7 @@
 //!
 //! Points are in 0.1 mm, y down. This is what reading needs. `FORMAT.md` has the rest, `pack.rs` writes it.
 
+use crate::lettering::{parts, LETTERING};
 use crate::pack::at;
 use embroidery_intent::Point;
 
@@ -73,6 +74,8 @@ pub struct Object {
     pub fill: Option<bool>,
     /// The line that the rows of a fill follow, in Chroma's wave. Empty in all others.
     pub guide: Vec<Node>,
+    /// The parts of a lettering have the same number here.
+    pub word: Option<u32>,
 }
 
 /// A line from one place on an outline to another: which outline, and how far along it (0 to 1).
@@ -121,6 +124,8 @@ pub struct Design {
     pub objects: Vec<Object>,
     /// Objects that can't be read.
     pub unreadable: u32,
+    /// Letterings that were taken apart.
+    pub words: u32,
 }
 
 #[derive(Clone)]
@@ -167,7 +172,7 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
         return Err("this is not a Chroma design".into());
     }
     let mut rest = Data(data.get(SECTIONS..).ok_or(TOO_SHORT)?);
-    let mut design = Design { threads: vec![], objects: vec![], unreadable: 0 };
+    let mut design = Design { threads: vec![], objects: vec![], unreadable: 0, words: 0 };
     while !rest.0.is_empty() {
         let mut section = || {
             let (tag, size) = (rest.byte()?, rest.number()?);
@@ -178,7 +183,11 @@ pub fn parse(data: &[u8]) -> Result<Design, String> {
             design.threads = threads(Data(content)).ok_or("the list of threads can't be read")?;
         } else if OBJECTS.contains(&tag) {
             match object(tag, &mix(content)) {
-                Some(o) => design.objects.push(o),
+                Some(o) => {
+                    design.words += u32::from(o.len() > 1);
+                    let word = (o.len() > 1).then_some(design.words);
+                    design.objects.extend(o.into_iter().map(|o| Object { word, ..o }));
+                }
                 None => design.unreadable += 1,
             }
         }
@@ -201,7 +210,8 @@ fn threads(mut d: Data) -> Option<Vec<Thread>> {
     (0..count).map(|_| thread()).collect()
 }
 
-fn object(tag: u8, content: &[u8]) -> Option<Object> {
+/// One object, or the parts of a lettering.
+fn object(tag: u8, content: &[u8]) -> Option<Vec<Object>> {
     let mut d = Data(content);
     let thread = u16::from_le_bytes(d.array()?).into();
     let count = d.number()?;
@@ -212,10 +222,22 @@ fn object(tag: u8, content: &[u8]) -> Option<Object> {
             d.take(2)?;
         }
     }
+    let behind = d.clone();
     let (name, outlines) = outlines(tag, &mut d).unwrap_or_default();
+    if tag == LETTERING {
+        let word = Object { tag, thread, name, stitches, outlines: vec![], lines: vec![], settings: Settings::default(), fill: is_fill(d.0), guide: vec![], word: None };
+        return Some(shapes_of(behind).and_then(|d| parts(&word, d)).unwrap_or_else(|| vec![Object { fill: None, ..word }]));
+    }
     let fill = if outlines.is_empty() { None } else { is_fill(d.0) };
     let Rest { lines, settings, guide } = rest(d.clone()).filter(|_| !outlines.is_empty()).unwrap_or(Rest { lines: vec![], settings: None, guide: vec![] });
-    Some(Object { tag, thread, name, stitches, outlines, lines, settings: settings.unwrap_or_default(), fill, guide })
+    Some(vec![Object { tag, thread, name, stitches, outlines, lines, settings: settings.unwrap_or_default(), fill, guide, word: None }])
+}
+
+/// Behind the empty list of outlines that the lettering itself has.
+fn shapes_of(mut d: Data) -> Option<Data> {
+    d.text()?;
+    d.take(4 + 11)?;
+    (d.number()? == 0).then_some(d)
 }
 
 /// The name and the outlines; `d` then stands behind them.
@@ -240,7 +262,7 @@ fn outlines(tag: u8, d: &mut Data) -> Option<(String, Vec<Vec<Node>>)> {
     Some((name, all))
 }
 
-fn outline(d: &mut Data) -> Option<Vec<Node>> {
+pub fn outline(d: &mut Data) -> Option<Vec<Node>> {
     let count = d.number()?;
     let mut nodes = vec![];
     for _ in 0..count {
@@ -253,14 +275,14 @@ fn outline(d: &mut Data) -> Option<Vec<Node>> {
 }
 
 /// What stands behind the outlines.
-struct Rest {
-    lines: Vec<Across>,
-    settings: Option<Settings>,
+pub struct Rest {
+    pub lines: Vec<Across>,
+    pub settings: Option<Settings>,
     /// How many nodes the line has that the rows of a fill follow.
     guide: Vec<Node>,
 }
 
-fn rest(mut d: Data) -> Option<Rest> {
+pub fn rest(mut d: Data) -> Option<Rest> {
     let count = d.number()?;
     let mut lines = vec![];
     for _ in 0..count {

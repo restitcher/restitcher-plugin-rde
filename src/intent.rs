@@ -54,9 +54,8 @@ pub fn document(design: &Design) -> Result<Document, String> {
         if made == 0 {
             continue;
         }
-        if made > 1 {
-            out.objects[from..].iter_mut().for_each(|part| part.group = Some(format!("g{}", n + 1)));
-        }
+        let group = o.word.map(|w| format!("w{w}")).or((made > 1).then(|| format!("g{}", n + 1)));
+        out.objects[from..].iter_mut().for_each(|part| part.group = group.clone());
         if let Some((last, end)) = before {
             // with another thread the machine cuts anyway
             if last.thread == o.thread && distance(last.stitches[last.stitches.len() - 1], o.stitches[0]) > TRIM_FROM {
@@ -326,7 +325,7 @@ fn below(o: &Source, kind: ObjectKind, angle: f64) -> Option<Vec<Underlay>> {
         (UNDER_ROWS, ObjectKind::Fill) => Some(vec![rows]),
         // The line goes there, the zigzag comes back.
         (UNDER_CENTER_ZIGZAG, ObjectKind::Satin) => Some([center, zigzag].map(|u| Underlay { repeats: Some(1), ..u }).into()),
-        (UNDER_ZIGZAG, ObjectKind::Satin) => Some(vec![Underlay { inset_mm: Some(0.0), ..zigzag }]),
+        (UNDER_ZIGZAG, ObjectKind::Satin) => Some(vec![Underlay { inset_mm: Some(0.0), repeats: Some(1), ..zigzag }]),
         _ => None,
     }
 }

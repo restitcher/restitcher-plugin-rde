@@ -3,6 +3,7 @@
 mod across;
 mod file;
 mod intent;
+mod lettering;
 mod pack;
 mod pieces;
 mod shape;
