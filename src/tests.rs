@@ -28,6 +28,8 @@ struct More {
     cut: bool,
     /// And after these stitches.
     cut_at: Vec<usize>,
+    /// The layout of version 19.
+    old: bool,
     /// Other settings: place, bytes.
     set: Vec<(usize, Vec<u8>)>,
     /// A lettering: its letters.
@@ -99,7 +101,7 @@ impl Built {
             return [b, self.lettering()].concat();
         }
         if !self.outlines.is_empty() {
-            b.extend([2, 0, 0, 0, 0, 1, 0, 0, 0, 0, self.tag]);
+            b.extend(if self.more.old { vec![2, 0, 0, 0, 0, 1, self.tag] } else { vec![2, 0, 0, 0, 0, 1, 0, 0, 0, 0, self.tag] });
             b.extend((self.outlines.len() as u32).to_le_bytes());
             for o in &self.outlines {
                 b.extend((o.len() as u32).to_le_bytes());
@@ -116,8 +118,9 @@ impl Built {
             settings.set(at::DENSITY, if self.fill == Some(2) { 30.0 } else { 4.5 });
             settings.0[at::PULL] = self.more.pull;
             self.more.set.iter().for_each(|(at, v)| settings.0[*at..at + v.len()].copy_from_slice(v));
-            b.extend([0x6e, 2, 0, 0]);
-            b.extend(settings.0);
+            let size = if self.more.old { 460 } else { 622 };
+            b.extend((size as u32).to_le_bytes());
+            b.extend(&settings.0[..size]);
             b.extend([vec![0; 4], text("100"), vec![0; 4], text("100"), vec![0; 4], text("Tatami"), vec![0; 4]].concat());
             b.extend((self.more.guide.len() as u32).to_le_bytes());
             b.extend(self.more.guide.iter().flat_map(|p| [vec![0, 0x80], point(*p)].concat()));
@@ -370,9 +373,11 @@ fn order_threads_and_trims() {
     let all = objects(&[cut(blue(0.0)), blue(10.0), cut(red), blue(500.0)]);
     assert_eq!(all.iter().map(|o| o.thread.as_deref().unwrap()).collect::<Vec<_>>(), ["t1", "t1", "t2", "t1"]);
     assert_eq!(all.iter().map(|o| o.after.unwrap()).collect::<Vec<_>>(), [After::Trim, After::Auto, After::Auto, After::Auto]);
+    // without a cut it sews on
     let near = Built { stitches: line().stitches.into_iter().rev().collect(), ..line() };
-    assert_eq!(objects(&[near.clone(), line(), near.clone()])[0].after, Some(After::Auto));
-    // the file decides, not how far it is
+    assert_eq!(objects(&[near.clone(), line(), near.clone()])[0].after, Some(After::Jump));
+    // the file decides, unless somebody would have to cut a long thread by hand
+    assert_eq!(objects(&[line(), blue(100.0)])[0].after, Some(After::Jump));
     assert_eq!(objects(&[line(), blue(500.0)])[0].after, Some(After::Auto));
     assert_eq!(objects(&[cut(near), line()])[0].after, Some(After::Trim));
     // the cut of an object that is too small to keep
@@ -500,8 +505,18 @@ fn the_underlay_comes_from_the_settings() {
     let Underlays::List(two) = under(column(), 2) else { panic!() };
     // the line goes there, the zigzag comes back
     assert_eq!(two.iter().map(|u| (u.kind, u.repeats)).collect::<Vec<_>>(), [(UnderlayKind::Center, Some(1)), (UnderlayKind::Zigzag, Some(1))]);
+    // some are added up from others
+    let kinds = |o: Built, kind: u8| {
+        let Underlays::List(all) = under(o, kind) else { panic!() };
+        all.iter().map(|u| (u.kind, u.repeats)).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(column(), 5), [(UnderlayKind::Edge, None), (UnderlayKind::Zigzag, Some(2))]);
+    assert_eq!(kinds(column(), 65), [(UnderlayKind::Edge, None), (UnderlayKind::Center, Some(2))]);
+    assert_eq!(kinds(column(), 69), [(UnderlayKind::Edge, None), (UnderlayKind::Center, Some(1)), (UnderlayKind::Zigzag, Some(1))]);
+    assert_eq!(kinds(fill(), 17), [(UnderlayKind::Edge, None), (UnderlayKind::Rows, None)]);
+    assert_eq!(kinds(column(), 8), []);
     // a kind that isn't known is not made up
-    assert_eq!(under(column(), 69), Underlays::Auto("auto".into()));
+    assert_eq!(under(column(), 128), Underlays::Auto("auto".into()));
 }
 
 #[test]
@@ -580,6 +595,16 @@ fn many_shapes_in_one_fill_are_all_filled() {
     let stitches = (0..10).flat_map(|k| rows([left(k), left(k) + 150.0], [0.0, 150.0], None)).collect();
     let o = objects(&[Built { stitches, outlines: (0..10).map(petal).collect(), ..fill() }]);
     assert_eq!((o.len(), kinds(&o)), (10, vec![ObjectKind::Fill; 10]));
+    // A small one beside a big and branched one has few of the stitches.
+    let comb: Vec<P> = [(0.0, 0.0), (2000.0, 0.0), (2000.0, 60.0)].into_iter().chain((0..10).rev().flat_map(|k| {
+        let x = 200.0 * k as f32;
+        [(x + 60.0, 60.0), (x + 60.0, 900.0), (x, 900.0), (x, 60.0)]
+    })).chain([(0.0, 0.0)]).collect();
+    let teeth = (0..10).flat_map(|k| rows([200.0 * k as f32, 200.0 * k as f32 + 60.0], [60.0, 900.0], None));
+    let stitches = rows([0.0, 2000.0], [0.0, 60.0], None).into_iter().chain(teeth).chain(rows([2100.0, 2250.0], [0.0, 400.0], None)).collect();
+    let bar = vec![(2100.0, 0.0), (2250.0, 0.0), (2250.0, 400.0), (2100.0, 400.0), (2100.0, 0.0)];
+    let both = objects(&[Built { stitches, outlines: vec![comb, bar], ..fill() }]);
+    assert_eq!(kinds(&both), [ObjectKind::Fill; 2]);
 }
 
 /// Some fonts sew every letter twice, one satin on the other.
@@ -601,4 +626,51 @@ fn a_wave_has_no_underlay_of_a_satin() {
     let wave = Built { more: More { guide: vec![(150.0, 0.0), (155.0, 150.0), (150.0, 300.0)], ..More::default() }, ..fill() };
     let under = objects(&[with(wave, vec![(at::UNDERLAY, vec![2])])]).remove(0).underlay;
     assert_eq!(under, Some(Underlays::List(vec![])));
+}
+
+/// Files of version 19: a shorter number before the outlines, and fewer settings.
+#[test]
+fn older_files_have_shapes_and_settings_too() {
+    let set = vec![(at::UNDERLAY, vec![1])];
+    let new = [with(fill(), set.clone()), with(column(), set)];
+    let old = new.clone().map(|o| Built { more: More { old: true, ..o.more.clone() }, ..o });
+    let all = objects(&old);
+    assert_eq!(kinds(&all), [ObjectKind::Fill, ObjectKind::Satin]);
+    assert_eq!(all, objects(&new));
+    assert!(matches!(&all[1].underlay, Some(Underlays::List(u)) if u[0].kind == UnderlayKind::Edge));
+}
+
+#[test]
+fn lines_across_reach_both_sides() {
+    let rails = ["M 0,0 L 10,0", "M 0,4 L 10,4"].map(String::from);
+    let near = |rung| crate::intent::up_to(&rails, vec![rung]).remove(0);
+    assert_eq!(near([[5.0, 0.05], [5.0, 4.0]]), [[5.0, 0.0], [5.0, 4.0]]);
+    assert_eq!(near([[5.0, 0.0], [6.0, 3.8]]), [[5.0, 0.0], [6.0, 4.0]]);
+    // somewhere else altogether
+    assert_eq!(near([[5.0, 0.0], [5.0, 2.0]]), [[5.0, 0.0], [5.0, 2.0]]);
+}
+
+/// Older files say how often a line is sewn, newer ones draw it that way.
+#[test]
+fn lines_can_be_sewn_there_and_back_or_three_times() {
+    let how = |v: u8| {
+        let s = objects(&[with(line(), vec![(at::AGAIN, vec![v])])]).remove(0).stitch.unwrap();
+        (s.repeats, s.bean)
+    };
+    assert_eq!([0, 5, 6].map(how), [(None, None), (Some(2), None), (None, Some(1))]);
+}
+
+/// Newer files never have it with two open sides, older ones do.
+#[test]
+fn columns_with_two_sides_can_be_wider_too() {
+    let pulled = |v: u8| objects(&[with(column(), vec![(at::PULL, vec![v])])]).remove(0).stitch.unwrap().pull_mm;
+    assert_eq!([0, 3].map(pulled), [None, Some([0.3; 2])]);
+}
+
+/// Rows 2 mm apart under a whole design are a fill, not an outline.
+#[test]
+fn a_fill_can_have_rows_far_apart() {
+    let wide = Built { stitches: (0..15).flat_map(|k| (0..=10).map(move |i| (30.0 * if k % 2 == 0 { i } else { 10 - i } as f32, 20.0 * k as f32))).collect(), ..fill() };
+    let o = objects(&[with(wide, vec![(at::DENSITY, 40f32.to_le_bytes().to_vec())])]);
+    assert_eq!((kinds(&o), &o[0].stitch.as_ref().unwrap().spacing_mm), (vec![ObjectKind::Fill], &Some(Size::Fixed(2.0))));
 }

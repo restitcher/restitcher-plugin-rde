@@ -37,7 +37,7 @@ const OBJECTS: std::ops::RangeInclusive<u8> = 0x64..=0x6a;
 pub const NEW_PATH: u8 = 4;
 pub const CUT_AFTER: u8 = 2;
 pub const NO_HANDLES: u8 = 0x80;
-const SETTINGS: [u8; 4] = [0x6e, 2, 0, 0];
+const SETTINGS: [[u8; 4]; 2] = [622u32.to_le_bytes(), 460u32.to_le_bytes()];
 /// How far after the outlines the settings can start.
 const SETTINGS_WITHIN: usize = 300;
 const FILL_AT: usize = 56;
@@ -101,6 +101,8 @@ pub struct Settings {
     pub ragged: bool,
     /// `None`: this object says nothing about it.
     pub underlay: Option<Under>,
+    /// See `pack::at::AGAIN`.
+    pub again: u8,
 }
 
 /// What is sewn below. Lengths in mm.
@@ -258,11 +260,14 @@ fn object(tag: u8, content: &[u8]) -> Option<Vec<Object>> {
     Some(vec![Object { tag, thread, name, stitches, cuts, outlines, lines, settings: settings.unwrap_or_default(), fill, guide, word: None }])
 }
 
-/// Behind the empty list of outlines that the lettering itself has.
+/// Behind the outlines that the lettering itself has: none, or the curve that the text follows.
 fn shapes_of(mut d: Data) -> Option<Data> {
     d.text()?;
     d.take(4 + 11)?;
-    (d.number()? == 0).then_some(d)
+    for _ in 0..d.number()? {
+        outline(&mut d)?;
+    }
+    Some(d)
 }
 
 /// The name and the outlines; `d` then stands behind them.
@@ -272,9 +277,15 @@ fn outlines(tag: u8, d: &mut Data) -> Option<(String, Vec<Vec<Node>>)> {
     }
     let name = d.text()?;
     d.take(4)?;
-    let head = (d.number()?, d.byte()?, d.number()?, d.byte()?, d.byte()?);
-    if (head.0, head.2, head.4) != (2, 1, tag) {
-        return Some((name, vec![]));
+    // Files from version 21 have two more numbers of four bytes here; in version 19 one of them is a single byte.
+    let mut old = d.clone();
+    if (old.number()?, old.byte().is_some(), old.byte()?, old.byte()?) == (2, true, 1, tag) {
+        *d = old;
+    } else {
+        let head = (d.number()?, d.byte()?, d.number()?, d.byte()?, d.byte()?);
+        if (head.0, head.2, head.4) != (2, 1, tag) {
+            return Some((name, vec![]));
+        }
     }
     let count = d.number()?.max(1);
     let mut all = vec![];
@@ -317,10 +328,11 @@ pub fn rest(mut d: Data) -> Option<Rest> {
         lines.last_mut()?.is_cut = kind == CUT;
     }
     d.take(16)?; // start and end
-    if d.array()? != SETTINGS {
+    let size = d.array()?;
+    if !SETTINGS.contains(&size) {
         return Some(Rest { lines, settings: None, guide: vec![] });
     }
-    let settings = d.take(crate::pack::SETTINGS).map(Settings::new);
+    let settings = d.take(u32::from_le_bytes(size) as usize).map(Settings::new);
     let guide = guide(d).unwrap_or_default();
     Some(Rest { lines, settings, guide })
 }
@@ -338,7 +350,7 @@ impl Settings {
             inset: length(at::UNDER_INSET, 5.0),
             stitch: length(at::UNDER_STITCH, 12.0),
         };
-        Settings { density: length(at::DENSITY, 5.0), row_stitch: length(at::ROW_STITCH, 12.0), pull: b[at::PULL], ragged: b[at::RAGGED] == 1, underlay: Some(under) }
+        Settings { density: length(at::DENSITY, 5.0), row_stitch: length(at::ROW_STITCH, 12.0), pull: b[at::PULL], ragged: b[at::RAGGED] == 1, underlay: Some(under), again: b[at::AGAIN] }
     }
 }
 
@@ -356,7 +368,7 @@ fn guide(mut d: Data) -> Option<Vec<Node>> {
 }
 
 fn is_fill(rest: &[u8]) -> Option<bool> {
-    let near = &rest[..rest.len().min(SETTINGS_WITHIN + SETTINGS.len())];
-    let start = near.windows(SETTINGS.len()).position(|w| w == SETTINGS)?;
+    let near = &rest[..rest.len().min(SETTINGS_WITHIN + 4)];
+    let start = near.windows(4).position(|w| SETTINGS.iter().any(|s| s == w))?;
     rest.get(start + FILL_AT).map(|kind| *kind == 2)
 }

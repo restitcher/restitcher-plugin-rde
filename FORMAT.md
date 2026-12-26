@@ -76,6 +76,11 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 - **Line:** no lines across; from place 0 to place 1.
 - **Tatami, 25:** every row starts 25% of a stitch farther along than the one before. Measured for 25; that other numbers work the same is guessed.
 
+### Files of version 19
+
+The same, except: the bytes around the tag before the outlines are 7 (`02 00 00 00`, 0, 1, the tag) instead of 11, and the settings are 460 bytes
+instead of 622. The 460 are the first ones of the list below, at the same places. Measured: all 3,654 objects in 20 files read to their end.
+
 ### Settings, 622 bytes
 
 | At | What | How sure |
@@ -84,14 +89,15 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 | 4 | f32 stitch length of lines | measured |
 | 9 | f32 stitch length in the rows of a fill | measured, exact |
 | 18, 19 | u8 the thread is secured at the start, at the end | measured |
-| 25 | u8 underlay: 0 none, 2 a center line there and a zigzag inside the edges back, 4 a line there and a zigzag up to the edges back, 8 rows across a fill. 5, 65, 67 and 69 are rare and not known | seen in pictures; each layer is sewn once, not there and back |
+| 25 | u8 underlay: 0 none, 2 a center line there and a zigzag inside the edges back, 4 a line there and a zigzag up to the edges back, 8 rows across a fill (on a satin: nothing). Added to them: 1 a line along the edges, 16 rows far from each other, 64 a center line. So 5 is a line along the edges and a zigzag there and back, 69 the same with a center line there and the zigzag back | seen in pictures; in 2 and 4 each layer is sewn once, not there and back |
 | 26 | f32 half the distance between the rows of underlay in a fill | measured for 20 and 50, about 900 fills |
 | 30 | f32 distance of the underlay's zigzag on the same side | measured |
 | 38 | f32 how far the underlay stays from the edge | measured for 2 and 6 |
 | 42 | f32 stitch length of the underlay | measured for 15 and 30 |
 | 47 | u8 shorter stitches inside of tight curves | seen |
 | 52, 67 | u8 0 satin, 2 rows | 52 measured, 67 seen |
-| 106 | u8 pull compensation of satins with a closed outline: 2 to 5 are tenths of a millimeter on both sides, 1 is 0.4 mm on one of them. Always 0 with two open sides. In fills: tenths of a millimeter at both ends of a row, 1 too | measured on about 400 satins; fills on the samples that have it |
+| 85 | u8 only in version 19, for lines: 0 once, 5 there and back, 6 every stitch three times. In version 21 it is 0 and the outline itself goes back | measured: right for 1,792 of 1,807 lines |
+| 106 | u8 pull compensation of satins with a closed outline: 2 to 5 are tenths of a millimeter on both sides, 1 is 0.4 mm on one of them. With two open sides it is always 0 in version 21; in version 19 it counts there too. In fills: tenths of a millimeter at both ends of a row, 1 too | measured on about 400 satins; fills on the samples that have it |
 | 110 | u8 1: a ragged edge. The rows of a fill end 0.3 to 1.0 mm farther out, 0.6 on average, the same in big and small shapes | measured |
 | 145, 181 | u8 5 and 1 in satins, 0 and 0 in fills | usual |
 | 335 | red, green, blue `ff a3 b1` | usual |

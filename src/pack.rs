@@ -71,6 +71,8 @@ pub mod at {
     pub const LOCK_END: usize = 19;
     /// See `UNDER_...`.
     pub const UNDERLAY: usize = 25;
+    /// How a line is sewn, in files of version 19: `TWICE`, `TRIPLE` or once. Later the outline itself goes there and back.
+    pub const AGAIN: usize = 85;
     /// Half of the distance between the rows of an underlay.
     pub const UNDER_ROWS: usize = 26;
     /// From one stitch to the next on the same side, in tenths of a millimeter.
@@ -91,6 +93,14 @@ pub const UNDER_CENTER_ZIGZAG: u8 = 2;
 pub const UNDER_ZIGZAG: u8 = 4;
 /// Rows across the ones on top.
 pub const UNDER_ROWS: u8 = 8;
+/// There and back.
+pub const TWICE: u8 = 5;
+/// Every stitch three times.
+pub const TRIPLE: u8 = 6;
+/// These are added to each other and to the ones above: a line along the edges, rows far from each other, and a center line.
+pub const UNDER_EDGE: u8 = 1;
+pub const UNDER_WIDE_ROWS: u8 = 16;
+pub const UNDER_CENTER: u8 = 64;
 
 /// What the settings are that no document knows about: the values that new objects have in most of the sample files.
 const USUAL: [(usize, f32); 45] = [

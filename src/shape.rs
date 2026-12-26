@@ -60,11 +60,6 @@ impl Shape {
         let around = self.around();
         around <= 0.0 || 4.0 * PI * self.area / (around * around) < THIN
     }
-
-    /// Which part of the points is inside.
-    pub fn share(&self, points: &[Point]) -> f64 {
-        share(points, 150, |p| self.contains(p))
-    }
 }
 
 /// Which part of the points `wanted` is true for. With many points only about `enough` of them are looked at.

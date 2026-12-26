@@ -5,12 +5,12 @@
 
 use crate::across::directions;
 use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
-use crate::pack::{UNDER_CENTER_ZIGZAG, UNDER_NONE, UNDER_ROWS, UNDER_ZIGZAG};
+use crate::pack::{TRIPLE, TWICE, UNDER_CENTER, UNDER_CENTER_ZIGZAG, UNDER_EDGE, UNDER_NONE, UNDER_ROWS, UNDER_WIDE_ROWS, UNDER_ZIGZAG};
 use crate::pieces::{in_order, pieces, Piece};
-use crate::shape::{between, drawn, is_closed, nest, sides_of_column, to_path, Shape};
+use crate::shape::{between, distance, drawn, is_closed, nest, reversed, share, sides_of_column, to_path, Shape};
 use crate::thread::{self, Column};
 use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlay, UnderlayKind, Underlays, Warning};
-use plugin_common::geometry::{along, length, parse, Matrix};
+use plugin_common::geometry::{along, at as on, length, parse, Matrix};
 use plugin_common::pairs::needed;
 use serde_json::json;
 
@@ -37,6 +37,9 @@ const IN_ROWS: f64 = 0.68;
 const OVERLAP: f64 = 0.2;
 /// How far a ragged edge is outside of the shape, on average.
 const RAGGED: f64 = 0.6;
+
+/// In mm: a longer thread between two objects would have to be cut by hand, so it is not kept, even if the file has no cut there.
+const LONG: f64 = 12.0;
 
 pub fn document(design: &Design) -> Result<Document, String> {
     let mut out = Out { design, doc: Document::design("rde"), objects: vec![], unknown_threads: 0 };
@@ -69,6 +72,12 @@ pub fn document(design: &Design) -> Result<Document, String> {
         if let Some((last, end)) = before {
             if last.thread == o.thread && (cut || last.is_cut()) {
                 out.objects[end - 1].after = Some(After::Trim);
+            } else if last.thread == o.thread {
+                // Without a cut Chroma sews on with the next object.
+                let there = [last.stitches[last.stitches.len() - 1], o.stitches[0]];
+                if out.way(end - 1, from, there).is_some_and(|far| far <= LONG) {
+                    out.objects[end - 1].after = Some(After::Jump);
+                }
             }
         }
         before = Some((o, out.objects.len()));
@@ -151,7 +160,12 @@ impl Out<'_> {
             return self.line(o, points(&line), &["type", "path", "stitch.length_mm"]);
         }
         if o.tag == LINE {
-            return o.outlines.iter().filter(|l| l.len() > 1).for_each(|l| self.line(o, curve(l), &["stitch.length_mm"]));
+            for l in o.outlines.iter().filter(|l| l.len() > 1) {
+                // The way it was drawn is not always the way it is sewn.
+                let turned = o.outlines.len() == 1 && distance(l[0].at, o.stitches[0]) > distance(l[l.len() - 1].at, o.stitches[0]) + 0.1;
+                self.line(o, if turned { curve(&reversed(l)) } else { curve(l) }, &["stitch.length_mm"]);
+            }
+            return;
         }
         let shapes = match sides {
             Some(sides) => vec![between(&sides)],
@@ -175,7 +189,10 @@ impl Out<'_> {
         let spacing = o.settings.density.filter(|d| split && spacing > 2.0 * d).unwrap_or(spacing);
         let [a, b] = sides.each_ref().map(|s| drawn(s));
         let rungs = directions(&o.stitches, [&a, &b]).into_iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
+        let pull = pull(o, &[a, b]);
+        let from = self.objects.len();
         self.satin(o, [curve(&sides[0]), curve(&sides[1])], rungs, Some(spacing), &["rungs", "stitch.spacing_mm", "underlay"]);
+        self.pulled(from, pull);
     }
 
     /// Satins without sides in the file, read from the stitches, and the lines between them. `false` if there are no satins.
@@ -203,6 +220,7 @@ impl Out<'_> {
     }
 
     fn satin(&mut self, o: &Source, rails: [String; 2], rungs: Vec<[Point; 2]>, spacing: Option<f64>, guessed: &[&str]) {
+        let rungs = up_to(&rails, rungs);
         let known = |g: &&&str| (spacing.is_some() || !g.starts_with("stitch")) && (!rungs.is_empty() || **g != "rungs");
         self.push(o, ObjectKind::Satin, Object {
             rails: Some(rails),
@@ -222,9 +240,13 @@ impl Out<'_> {
             let rungs = in_line(&sides, p.rungs).iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
             let sides = sides.each_ref().map(|s| points(s));
             self.satin(o, sides, rungs, o.settings.density, &["underlay"]);
-            for o in &mut self.objects[from..] {
-                o.stitch.get_or_insert_default().pull_mm = Some(pull).filter(|p| *p != [0.0; 2]);
-            }
+            self.pulled(from, pull);
+        }
+    }
+
+    fn pulled(&mut self, from: usize, pull: [f64; 2]) {
+        for o in &mut self.objects[from..] {
+            o.stitch.get_or_insert_default().pull_mm = Some(pull).filter(|p| *p != [0.0; 2]);
         }
     }
 
@@ -252,11 +274,40 @@ impl Out<'_> {
         });
     }
 
+    /// How far it is between two objects without a cut between them, or `None` if they don't end and start where they do in the file.
+    fn way(&self, one: usize, next: usize, [end, start]: [Point; 2]) -> Option<f64> {
+        const AWAY: f64 = 1.0;
+        let ends = |o: &Object, last: bool| -> Vec<Point> {
+            // Sewn there and back, it ends where it starts.
+            let last = last && !o.stitch.as_ref().and_then(|s| s.repeats).is_some_and(|n| n % 2 == 0);
+            let line = |d: &String| Some(parse(d, Matrix::scale(1.0, 1.0)).ok()?.first()?.points());
+            let end = |l: Vec<Point>| if last { l.last().copied() } else { l.first().copied() };
+            o.rails.iter().flatten().chain(&o.path).filter_map(line).filter_map(end).collect()
+        };
+        let place = |k: usize, last: bool, p: Point| {
+            let o = &self.objects[k];
+            let given = if last { o.exit } else { o.entry };
+            let q = given.or_else(|| match ends(o, last).as_slice() {
+                // on a satin's end any place will do
+                [a, b] => {
+                    let end = [*a, *b];
+                    Some(if distance(*a, *b) > 1e-6 { on(along(p, &end), &end) } else { *a })
+                }
+                all => all.first().copied(),
+            })?;
+            (distance(q, p) <= AWAY).then_some(q)
+        };
+        Some(distance(place(one, true, end)?, place(next, false, start)?))
+    }
+
     fn line(&mut self, o: &Source, path: String, guessed: &[&str]) {
         let length = round(thread::line_stitch(&o.stitches), 1);
+        let again = (o.tag == LINE).then_some(o.settings.again);
+        let repeats = again.filter(|a| *a == TWICE).map(|_| 2);
+        let bean = again.filter(|a| *a == TRIPLE).map(|_| 1);
         self.push(o, ObjectKind::Run, Object {
             path: Some(path),
-            stitch: Some(Stitch { length_mm: Some(Size::Fixed(length)), ..Default::default() }),
+            stitch: Some(Stitch { length_mm: Some(Size::Fixed(length)), repeats, bean, ..Default::default() }),
             guessed: guessed.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         });
@@ -268,7 +319,9 @@ impl Out<'_> {
         let area = shapes.iter().map(|s| s.area).sum::<f64>() - holes.iter().map(|s| s.area).sum::<f64>();
         let used = thread::used(sewn);
         shapes.extend(holes);
-        if area > 0.5 && used / (area / USUAL_ROWS) < FILLED {
+        // Rows far apart hold down the cloth under a whole design; that is a fill too.
+        let rows = o.settings.density.filter(|_| o.fill == Some(true)).map_or(USUAL_ROWS, |d| (d / 2.0).max(USUAL_ROWS));
+        if area > 0.5 && used / (area / rows) < FILLED {
             details = shapes.into_iter().chain(details).collect();
             shapes = vec![];
         }
@@ -322,12 +375,24 @@ fn in_line(sides: &[Vec<Point>; 2], rungs: Vec<[Point; 2]>) -> Vec<[Point; 2]> {
     rungs.into_iter().filter(on).collect()
 }
 
+/// Lines across that end exactly on the sides. One that stops just short of a side makes Ink/Stitch give up on the whole design.
+pub fn up_to(rails: &[String; 2], rungs: Vec<[Point; 2]>) -> Vec<[Point; 2]> {
+    const SHORT: f64 = 1.0;
+    let lines = rails.each_ref().map(|d| parse(d, Matrix::scale(1.0, 1.0)).ok().and_then(|p| Some(p.first()?.points())).unwrap_or_default());
+    let onto = |p: Point, l: &Vec<Point>| {
+        let q = if l.len() > 1 { on(along(p, l), l) } else { p };
+        if (0.002..SHORT).contains(&distance(p, q)) { q.map(|v| round(v, 4)) } else { p }
+    };
+    rungs.into_iter().map(|[a, b]| [onto(a, &lines[0]), onto(b, &lines[1])]).collect()
+}
+
 /// The underlay as the file has it, or `None` if it doesn't say.
 fn below(o: &Source, kind: ObjectKind, angle: f64) -> Option<Vec<Underlay>> {
     let u = o.settings.underlay?;
     let layer = |kind| Underlay { kind, inset_mm: None, spacing_mm: None, length_mm: None, angle_deg: None, repeats: None };
     let center = Underlay { length_mm: u.stitch, ..layer(UnderlayKind::Center) };
     let zigzag = Underlay { inset_mm: u.inset, spacing_mm: u.zigzag.map(Size::Fixed), ..layer(UnderlayKind::Zigzag) };
+    let edge = Underlay { inset_mm: u.inset, length_mm: u.stitch, ..layer(UnderlayKind::Edge) };
     let across = round((angle + 90.0) % 180.0, 1);
     let rows = Underlay { inset_mm: u.inset, spacing_mm: u.rows.map(Size::Fixed), length_mm: u.stitch, angle_deg: Some(across), ..layer(UnderlayKind::Rows) };
     match (u.kind, kind) {
@@ -338,6 +403,19 @@ fn below(o: &Source, kind: ObjectKind, angle: f64) -> Option<Vec<Underlay>> {
         // The line goes there, the zigzag comes back.
         (UNDER_CENTER_ZIGZAG, ObjectKind::Satin) => Some([center, zigzag].map(|u| Underlay { repeats: Some(1), ..u }).into()),
         (UNDER_ZIGZAG, ObjectKind::Satin) => Some(vec![Underlay { inset_mm: Some(0.0), repeats: Some(1), ..zigzag }]),
+        // Rows are for fills.
+        (UNDER_ROWS, ObjectKind::Satin) => Some(vec![]),
+        (k, ObjectKind::Fill) if k & !(UNDER_EDGE | UNDER_ROWS | UNDER_WIDE_ROWS) == 0 => {
+            Some([(UNDER_EDGE, edge), (UNDER_ROWS | UNDER_WIDE_ROWS, rows)].into_iter().filter(|(bit, _)| k & bit != 0).map(|(_, u)| u).collect())
+        }
+        // First along the edges; then a center line there and a zigzag back, or only one of them, there and back.
+        (k, ObjectKind::Satin) if k & !(UNDER_EDGE | UNDER_CENTER | UNDER_CENTER_ZIGZAG | UNDER_ZIGZAG) == 0 => {
+            let line = k & (UNDER_CENTER | UNDER_CENTER_ZIGZAG) != 0;
+            let back = k & (UNDER_ZIGZAG | UNDER_CENTER_ZIGZAG) != 0;
+            let times = if line && back { 1 } else { 2 };
+            let all = [(k & UNDER_EDGE != 0, edge), (line, Underlay { repeats: Some(times), ..center }), (back, Underlay { repeats: Some(times), ..zigzag })];
+            Some(all.into_iter().filter(|(on, _)| *on).map(|(_, u)| u).collect())
+        }
         _ => None,
     }
 }
@@ -373,13 +451,14 @@ struct Parts {
 }
 
 fn parts(all: Vec<Shape>, sewn: &[Point]) -> Parts {
-    let held: Vec<f64> = all.iter().map(|s| s.share(sewn)).collect();
+    // With many shapes a few stitches decide, so more of them are looked at.
+    let held: Vec<f64> = all.iter().map(|s| share(sewn, if all.len() > 2 { 2000 } else { 150 }, |p| s.contains(p))).collect();
     let most = held.iter().copied().fold(0.0, f64::max);
     let first = held.iter().position(|h| *h == most);
     // Of many shapes side by side, every one has only a few of the stitches: as many as its size says.
-    let own: Vec<bool> = all.iter().enumerate().map(|(i, s)| !s.is_thin() && !all.iter().enumerate().any(|(k, a)| k != i && s.is_in(a))).collect();
+    let own: Vec<bool> = all.iter().enumerate().map(|(i, s)| !all.iter().enumerate().any(|(k, a)| k != i && s.is_in(a))).collect();
     let area: f64 = all.iter().zip(&own).filter(|(_, own)| **own).map(|(s, _)| s.area).sum();
-    let filled = |i: usize| own[i] && held[i] > 0.0 && held[i] >= ENOUGH * all[i].area / area;
+    let filled = |i: usize| own[i] && !all[i].is_thin() && held[i] > 0.0 && held[i] >= ENOUGH * all[i].area / area;
     let is_shape: Vec<bool> = (0..all.len()).map(|i| held[i] >= HELD || filled(i) || (most < HELD && Some(i) == first)).collect();
     let (mut shapes, mut rest) = (vec![], vec![]);
     for (i, s) in all.into_iter().enumerate() {
