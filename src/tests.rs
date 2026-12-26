@@ -1,5 +1,6 @@
 //! The files here are built by hand, byte by byte; nothing comes from Chroma or its samples.
 
+use crate::pack::at;
 use crate::{file, intent};
 use embroidery_intent::*;
 
@@ -14,6 +15,15 @@ struct Built {
     stitches: Vec<P>,
     outlines: Vec<Vec<P>>,
     fill: Option<u8>,
+    more: More,
+}
+
+/// What only a few objects have: lines across (outline and place for both ends, 2 is a cut), pull compensation, the line rows follow.
+#[derive(Clone, Default)]
+struct More {
+    lines: Vec<(u16, f32, u16, f32, u8)>,
+    pull: u8,
+    guide: Vec<P>,
 }
 
 fn text(s: &str) -> Vec<u8> {
@@ -44,6 +54,22 @@ impl Built {
                 b.extend((o.len() as u32).to_le_bytes());
                 b.extend(o.iter().flat_map(|p| [vec![0, 0x80], point(*p)].concat()));
             }
+        }
+        if !self.more.lines.is_empty() || !self.more.guide.is_empty() {
+            b.extend((self.more.lines.len() as u32).to_le_bytes());
+            for (o, x, p, y, kind) in &self.more.lines {
+                b.extend([&o.to_le_bytes()[..], &x.to_le_bytes(), &p.to_le_bytes(), &y.to_le_bytes(), &[*kind]].concat());
+            }
+            b.extend([0; 16]);
+            let mut settings = crate::pack::Settings::new(self.fill == Some(2));
+            settings.set(at::DENSITY, if self.fill == Some(2) { 30.0 } else { 4.5 });
+            settings.0[at::PULL] = self.more.pull;
+            b.extend([0x6e, 2, 0, 0]);
+            b.extend(settings.0);
+            b.extend([vec![0; 4], text("100"), vec![0; 4], text("100"), vec![0; 4], text("Tatami"), vec![0; 4]].concat());
+            b.extend((self.more.guide.len() as u32).to_le_bytes());
+            b.extend(self.more.guide.iter().flat_map(|p| [vec![0, 0x80], point(*p)].concat()));
+            return b;
         }
         b.extend([9; 20]);
         if let Some(fill) = self.fill {
@@ -95,17 +121,17 @@ fn zigzag(x: f32, steps: i32) -> Vec<P> {
 }
 
 fn fill() -> Built {
-    Built { tag: 0x66, thread: 1, name: "", stitches: rows([0.0, 300.0], [0.0, 300.0], None), outlines: vec![square(0.0, 300.0)], fill: Some(2) }
+    Built { tag: 0x66, thread: 1, name: "", stitches: rows([0.0, 300.0], [0.0, 300.0], None), outlines: vec![square(0.0, 300.0)], fill: Some(2), more: More::default() }
 }
 fn column() -> Built {
     // the second side is stored the other way around
     let sides = vec![vec![(0.0, 0.0), (80.0, 0.0)], vec![(80.0, 30.0), (0.0, 30.0)]];
-    Built { tag: 0x65, thread: 0, name: "", stitches: zigzag(0.0, 41), outlines: sides, fill: Some(0) }
+    Built { tag: 0x65, thread: 0, name: "", stitches: zigzag(0.0, 41), outlines: sides, fill: Some(0), more: More::default() }
 }
 fn line() -> Built {
     let path = vec![(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)];
     let there = (0..=5).map(|k| (20.0 * k as f32, 0.0)).chain((1..=5).map(|k| (100.0, 20.0 * k as f32)));
-    Built { tag: 0x67, thread: 0, name: "", stitches: there.collect(), outlines: vec![path], fill: Some(0) }
+    Built { tag: 0x67, thread: 0, name: "", stitches: there.collect(), outlines: vec![path], fill: Some(0), more: More::default() }
 }
 fn moved(o: Built, by: f32) -> Built {
     let go = |p: &P| (p.0 + by, p.1);
@@ -326,4 +352,74 @@ fn other_and_broken_files() {
             }
         }
     }
+}
+
+#[test]
+fn a_letter_comes_apart_where_the_file_says() {
+    // T: a bar of 12 x 2 mm and a stem of 2 x 10 mm below it
+    let t = vec![(0.0, 0.0), (120.0, 0.0), (120.0, 20.0), (70.0, 20.0), (70.0, 120.0), (50.0, 120.0), (50.0, 20.0), (0.0, 20.0), (0.0, 0.0)];
+    let share = |mm: f32| mm / 48.0;
+    let lines = vec![(0, share(19.0), 0, share(41.0), 2), (0, share(2.0), 0, share(46.0), 1), (0, share(10.0), 0, share(16.0), 1), (0, share(24.0), 0, share(36.0), 1)];
+    // both sides 0.3 mm wider than the outline
+    let bar = (0..52).map(|k| (2.25 * k as f32, if k % 2 == 0 { -3.0 } else { 23.0 }));
+    let stem = (0..44).map(|k| (if k % 2 == 0 { 47.0 } else { 73.0 }, 20.0 + 2.25 * k as f32));
+    let letter = Built { stitches: stem.chain(bar).collect(), outlines: vec![t], more: More { lines, pull: 3, ..More::default() }, ..column() };
+    let all = objects(&[letter]);
+    assert_eq!(kinds(&all), [ObjectKind::Satin; 2]);
+    for o in &all {
+        let s = o.stitch.as_ref().unwrap();
+        assert_eq!((&s.spacing_mm, s.pull_mm), (&Some(Size::Fixed(0.45)), Some([0.3, 0.3])));
+    }
+    // the stem was sewn first, from the top down
+    let mut sides = all[0].rails.clone().unwrap();
+    sides.sort();
+    assert_eq!(sides, ["M 5,2 L 5,12", "M 7,2 L 7,12"]);
+}
+
+#[test]
+fn with_1_only_one_side_is_wider() {
+    let lines = vec![(0, 0.1, 0, 0.7, 1)];
+    let bar = vec![(0.0, 0.0), (80.0, 0.0), (80.0, 30.0), (0.0, 30.0), (0.0, 0.0)];
+    let stitches = |low: f32, high: f32| (0..40).map(|k| (2.0 * k as f32, if k % 2 == 0 { low } else { high })).collect();
+    let pull = |s: Vec<P>| {
+        let o = &objects(&[Built { stitches: s, outlines: vec![bar.clone()], more: More { lines: lines.clone(), pull: 1, ..More::default() }, ..column() }])[0];
+        let top = usize::from(!o.rails.as_ref().unwrap()[0].ends_with(",0"));
+        o.stitch.as_ref().unwrap().pull_mm.map(|p| [p[top], p[1 - top]])
+    };
+    assert_eq!(pull(stitches(-4.0, 30.0)), Some([0.4, 0.0]));
+    assert_eq!(pull(stitches(0.0, 34.0)), Some([0.0, 0.4]));
+    assert_eq!(pull(stitches(0.0, 30.0)), None);
+}
+
+#[test]
+fn a_wave_stays_a_fill_with_its_line() {
+    // rows 1.5 mm apart: so little thread that it once was taken for an outline
+    let rows: Vec<P> = (0..20).flat_map(|k| { let x = 7.5 + 15.0 * k as f32; let up = [(x, 0.0), (x + 5.0, 150.0), (x, 300.0)]; if k % 2 == 0 { up } else { [up[2], up[1], up[0]] } }).collect();
+    let line = vec![(150.0, 0.0), (155.0, 150.0), (150.0, 300.0)];
+    let wave = Built { stitches: rows.clone(), more: More { guide: line, ..More::default() }, ..fill() };
+    let doc = read(&design(&[wave])).unwrap();
+    let [o] = &doc.objects.as_ref().unwrap()[..] else { panic!() };
+    assert_eq!((o.kind, o.guide.as_deref(), o.areas.len()), (ObjectKind::Fill, Some("M 15,0 L 15.5,15 L 15,30"), 1));
+    assert_eq!(o.stitch.as_ref().unwrap().spacing_mm, Some(Size::Fixed(1.5)));
+    let finished = o.objects.as_ref().unwrap();
+    assert_eq!((finished.len(), finished[0].kind), (1, ObjectKind::Run));
+    assert_eq!(finished[0].path.as_ref().unwrap().matches(',').count(), rows.len());
+
+    // and back into the file
+    let (bytes, warnings) = crate::write::write(&doc).unwrap();
+    assert!(warnings.iter().all(|w| !w.code.starts_with("guide")), "{warnings:?}");
+    let again = read(&bytes).unwrap().objects.unwrap();
+    assert_eq!((again.len(), again[0].kind, again[0].guide.is_some()), (1, ObjectKind::Fill, true));
+}
+
+#[test]
+fn a_ring_is_not_sewn_twice() {
+    // the inner side goes back a little at the seam, so the second line across is before it there
+    let around = |r: f32| (0..=36).map(move |k| ((k % 36) as f32 * 10.0).to_radians()).map(move |t| (r * t.cos(), r * t.sin()));
+    let mut inner: Vec<P> = around(70.0).collect();
+    inner.insert(1, (70.0, -0.7));
+    let lines = vec![(0, 0.0, 1, 0.0, 1), (0, 0.003, 1, 0.0015, 1), (0, 0.25, 1, 0.25, 1), (0, 0.5, 1, 0.5, 1), (0, 0.75, 1, 0.75, 1)];
+    let stitches = (0..300).map(|k| { let t = (k as f32 * 1.2).to_radians(); let r = if k % 2 == 0 { 100.0 } else { 70.0 }; (r * t.cos(), r * t.sin()) }).collect();
+    let o = &objects(&[Built { stitches, outlines: vec![around(100.0).collect(), inner], more: More { lines, ..More::default() }, ..column() }])[0];
+    assert_eq!((o.kind, o.rungs.len()), (ObjectKind::Satin, 4), "{:?}", o.rungs);
 }

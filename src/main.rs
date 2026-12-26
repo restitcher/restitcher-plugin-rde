@@ -4,6 +4,7 @@ mod across;
 mod file;
 mod intent;
 mod pack;
+mod pieces;
 mod shape;
 mod thread;
 mod write;
@@ -24,7 +25,8 @@ const INFO: &str = concat!(r#"{
   "name": "Chroma designs",
   "extensions": [".rde"],
   "reads": {"design": ["satin", "fill", "run"]},
-  "writes": {"design": ["satin", "fill", "run", "manual"]}
+  "writes": {"design": ["satin", "fill", "run", "manual"]},
+  "guides": true
 }"#);
 
 fn read(name: &Path) -> Result<Document, String> {

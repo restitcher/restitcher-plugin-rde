@@ -56,12 +56,12 @@ content.
 | u32 2, u8 0, u32 1, u8 0 | seen, always. An object without a shape ends here |
 | u8 the tag again, u32 number of outlines | seen |
 | each outline: u32 nodes; each node: u8 corner, u8 0x80 = without handles, point, [handle before, handle after] | seen; corner: nodes with 0 never have a bend between their handles |
-| u32 number of lines across; each: u16 outline, f32 place, u16 outline, f32 place, u8 1 (seldom 2) | measured; the last byte: usual |
+| u32 number of lines across; each: u16 outline, f32 place, u16 outline, f32 place, u8 | measured. 1: a direction. 2: a cut that takes a shape with branches apart into plain columns, or opens a ring |
 | start and end: u32 outline, f32 place | measured |
 | u32 622, the settings | below |
 | u32 0, text `100`, u32 0, text `100` | usual |
 | u32 count, f32 numbers, text: the pattern | seen: `Satin`, `Tatami` with 25, `Random`, `Brick`, `Corn`, `Smooth` |
-| u32 0, u32 nodes of one more curve, seldom there, u32 0 | seen; guessed: bent rows. Always none in new files |
+| u32 0, u32 nodes of one more line, seldom there, u32 0 | measured: the wave. Every row of the area is a copy of this line, moved over by the distance between rows |
 | text `100`, 8 bytes 0, text `100`, u32 0 | usual |
 
 A closed outline ends in the point it starts from. A *place* is how far along the outline something is, as a share of its length.
@@ -69,6 +69,8 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 - **Column:** two outlines that run the same way. The first line across joins their starts (6503 of 6539), the others say how the stitches lie.
   It starts at place 0 of the first side, where the first stitch is, and ends at place 1 of either side, where the last one is (5444 of 5481). When the
   stitches go there and back it ends at place 0, and a few end partway. The stitches end exactly on the sides.
+- **Column with closed outlines:** a letter, for example. The cuts take it apart; every part is a column. With a single direction all stitches of a
+  part are parallel to it.
 - **Area:** the first outline, then holes. One line across; its angle is the angle of the rows (median 1 degree off).
 - **Line:** no lines across; from place 0 to place 1.
 - **Tatami, 25:** every row starts 25% of a stitch farther along than the one before. Measured for 25; that other numbers work the same is guessed.
@@ -87,12 +89,13 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 | 42 | f32 stitch length of the underlay | measured for 15 and 30 |
 | 47 | u8 shorter stitches inside of tight curves | seen |
 | 52, 67 | u8 0 satin, 2 rows | 52 measured, 67 seen |
+| 106 | u8 pull compensation of satins with a closed outline: 2 to 5 are tenths of a millimeter on both sides, 1 is 0.4 mm on one of them. Always 0 with two open sides | measured on about 400 objects |
 | 145, 181 | u8 5 and 1 in satins, 0 and 0 in fills | usual |
 | 335 | red, green, blue `ff a3 b1` | usual |
 | rest | `Settings::new` in `src/pack.rs` has all numbers that aren't 0 | usual |
 
-Not found: pull compensation, the split length of wide satins, how often a line is sewn. The plugin doesn't make up a place for them. It says so when a
-design has them. They are in the stitches, and for pull compensation the sides of a satin are moved.
+Not found: the split length of wide satins, how often a line is sewn. The plugin doesn't make up a place for them. It says so when a
+design has them. Pull compensation is read, but not written: there the sides of a satin are moved, and in fills it is only in the stitches.
 
 ## How it was checked
 

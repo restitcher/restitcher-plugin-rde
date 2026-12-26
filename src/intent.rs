@@ -5,10 +5,12 @@
 
 use crate::across::directions;
 use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
-use crate::shape::{between, distance, drawn, is_closed, nest, sides_of_column, Shape};
+use crate::pack::UNDER_NONE;
+use crate::pieces::{in_order, pieces, Piece};
+use crate::shape::{between, distance, drawn, is_closed, nest, sides_of_column, to_path, Shape};
 use crate::thread::{self, Column};
 use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlays, Warning};
-use plugin_common::geometry::{parse, Matrix};
+use plugin_common::geometry::{along, length, parse, Matrix};
 use plugin_common::pairs::needed;
 use serde_json::json;
 
@@ -117,9 +119,15 @@ impl Out<'_> {
         let turning: usize = columns.iter().map(|c| c.stitches).sum();
         let turns = turning as f64 >= SATIN * o.stitches.len() as f64;
         let fill = o.tag != LINE && o.fill.unwrap_or_else(|| !turns && thread::direction(&o.stitches).1 >= PARALLEL);
-        let sides = sides_of_column(&o.outlines, o.paired, o.stitches[0]).filter(|_| o.tag == COLUMN);
+        let sides = sides_of_column(&o.outlines, o.is_paired(), o.stitches[0]).filter(|_| o.tag == COLUMN);
         if let (Some(sides), false) = (&sides, fill) {
             return self.column(o, sides, &columns);
+        }
+        if fill && !o.guide.is_empty() {
+            return self.wave(o);
+        }
+        if let Some(parts) = pieces(&o.outlines, &o.lines).filter(|_| !fill && o.tag == COLUMN) {
+            return self.taken_apart(o, in_order(parts, &o.stitches));
         }
         if (!fill || o.outlines.is_empty()) && turns && self.zigzags(o, &columns) {
             return;
@@ -150,7 +158,7 @@ impl Out<'_> {
         // Where a wide satin is split, the only stitches from side to side are the underlay. Only then the setting is better than the stitches:
         // in petals and other fans Chroma sews much less than it says.
         let split = main.is_some_and(|c| c.stitches * 3 < o.stitches.len());
-        let spacing = o.density.filter(|d| split && spacing > 2.0 * d).unwrap_or(spacing);
+        let spacing = o.settings.density.filter(|d| split && spacing > 2.0 * d).unwrap_or(spacing);
         let [a, b] = sides.each_ref().map(|s| drawn(s));
         let rungs = directions(&o.stitches, [&a, &b]).into_iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
         self.satin(o, [curve(&sides[0]), curve(&sides[1])], rungs, Some(spacing), &["rungs", "stitch.spacing_mm", "underlay"]);
@@ -189,6 +197,48 @@ impl Out<'_> {
             guessed: guessed.iter().filter(known).map(|s| s.to_string()).collect(),
             ..Default::default()
         });
+    }
+
+    /// A shape whose columns are all known from the file.
+    fn taken_apart(&mut self, o: &Source, parts: Vec<Piece>) {
+        for p in parts {
+            let pull = pull(o, &p.sides);
+            let from = self.objects.len();
+            let sides = p.sides.each_ref().map(|s| thread::simpler(s, 0.01));
+            let rungs = in_line(&sides, p.rungs).iter().map(|r| r.map(|p| p.map(|v| round(v, 4)))).collect();
+            let sides = sides.each_ref().map(|s| points(s));
+            self.satin(o, sides, rungs, o.settings.density, &["underlay"]);
+            for o in &mut self.objects[from..] {
+                o.stitch.get_or_insert_default().pull_mm = Some(pull).filter(|p| *p != [0.0; 2]);
+            }
+        }
+    }
+
+    /// A fill whose rows follow a line. Its stitches are one line, and that is what other programs sew.
+    fn wave(&mut self, o: &Source) {
+        let from = self.objects.len();
+        self.line(o, points(&thread::simpler(&o.stitches, 0.02)), &["path", "stitch.length_mm"]);
+        let mut finished: Vec<Object> = self.objects.drain(from..).collect();
+        finished.iter_mut().for_each(|l| l.id += "-lines");
+        let shapes = nest(o.outlines.iter().cloned().map(Shape::new).collect());
+        let areas = shapes.iter().map(|f| Area { outline: ring(&f.outline.nodes), holes: f.holes.iter().map(|h| ring(&h.nodes)).collect() }).collect();
+        let s = &o.settings;
+        self.push(o, ObjectKind::Fill, Object {
+            areas,
+            guide: Some(curve(&o.guide)),
+            objects: Some(finished),
+            stitch: Some(Stitch {
+                spacing_mm: s.density.map(|v| Size::Fixed(round(v / 2.0, 3))),
+                length_mm: s.row_stitch.map(|v| Size::Fixed(round(v, 2))),
+                ..Default::default()
+            }),
+            entry: Some(o.stitches[0].map(|v| round(v, 4))),
+            exit: Some(o.stitches[o.stitches.len() - 1].map(|v| round(v, 4))),
+            ..Default::default()
+        });
+        if s.underlay == UNDER_NONE {
+            self.objects.iter_mut().last().into_iter().for_each(|o| o.underlay = Some(Underlays::List(vec![])));
+        }
     }
 
     fn line(&mut self, o: &Source, path: String, guessed: &[&str]) {
@@ -239,6 +289,43 @@ impl Out<'_> {
         for d in details.iter().filter(|d| d.nodes.len() > 1) {
             self.line(o, curve(&d.nodes), &["type", "stitch.length_mm"]);
         }
+    }
+}
+
+/// Lines across that agree on the way along the sides. Next to the seam of a ring, one can lie before it on one side and after it on the other;
+/// then the satin would go around twice.
+fn in_line(sides: &[Vec<Point>; 2], rungs: Vec<[Point; 2]>) -> Vec<[Point; 2]> {
+    let full = sides.each_ref().map(|s| length(s).max(1e-9));
+    let mut last = [0.0; 2];
+    let on = |r: &[Point; 2]| {
+        let at = [0, 1].map(|i| along(r[i], &sides[i]) / full[i]);
+        let fits = (at[0] - at[1]).abs() < 0.5 && (0..2).all(|i| at[i] >= last[i] - 1e-6);
+        last = if fits { at } else { last };
+        fits
+    };
+    rungs.into_iter().filter(on).collect()
+}
+
+/// How far a satin is sewn past its sides.
+fn pull(o: &Source, sides: &[Vec<Point>; 2]) -> [f64; 2] {
+    const ONE_SIDE: f64 = 0.4;
+    if o.settings.pull != 1 {
+        return [f64::from(o.settings.pull.min(20)) / 10.0; 2];
+    }
+    // With 1 it is only one of the sides. Which one, the needle points show: on the other one they end on the line.
+    let shapes: Vec<Shape> = o.outlines.iter().cloned().map(Shape::new).collect();
+    let mut beyond = [0, 0];
+    for p in &o.stitches {
+        let far = sides.each_ref().map(|s| to_path(*p, s));
+        let inside = shapes.iter().filter(|s| s.contains(*p)).count() % 2 == 1;
+        if !inside && (far[0].min(far[1]) - ONE_SIDE).abs() < 0.1 {
+            beyond[usize::from(far[1] < far[0])] += 1;
+        }
+    }
+    match beyond {
+        [0, 0] => [0.0; 2],
+        [a, b] if a >= b => [ONE_SIDE, 0.0],
+        _ => [0.0, ONE_SIDE],
     }
 }
 

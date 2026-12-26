@@ -36,6 +36,8 @@ pub struct Shape {
     pub settings: Settings,
     /// How the needle points of neighboring rows lie: its name and its numbers.
     pub pattern: (String, Vec<f32>),
+    /// The line that the rows of an area follow, or empty.
+    pub guide: Vec<Node>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +75,8 @@ pub mod at {
     pub const UNDER_ROWS: usize = 26;
     pub const UNDER_INSET: usize = 38;
     pub const UNDER_STITCH: usize = 42;
+    /// Pull compensation: 2 to 5 are tenths of a millimeter on both sides; 1 is 0.4 mm on one of them.
+    pub const PULL: usize = 106;
     /// 1: every other stitch is shorter inside of tight curves.
     pub const SHORT: usize = 47;
 }
@@ -168,17 +172,19 @@ impl Item {
     }
 }
 
+fn nodes(b: &mut Vec<u8>, line: &[Node]) {
+    count(b, line.len());
+    for n in line {
+        b.extend([u8::from(n.corner), if n.handles.is_some() { 0 } else { NO_HANDLES }]);
+        point(b, n.at);
+        n.handles.iter().flatten().for_each(|h| point(b, *h));
+    }
+}
+
 impl Shape {
     fn add(&self, b: &mut Vec<u8>) {
         count(b, self.outlines.len());
-        for o in &self.outlines {
-            count(b, o.len());
-            for n in o {
-                b.extend([u8::from(n.corner), if n.handles.is_some() { 0 } else { NO_HANDLES }]);
-                point(b, n.at);
-                n.handles.iter().flatten().for_each(|h| point(b, *h));
-            }
-        }
+        self.outlines.iter().for_each(|o| nodes(b, o));
         count(b, self.lines.len());
         for (from, to, kind) in &self.lines {
             for p in [from, to] {
@@ -198,7 +204,9 @@ impl Shape {
         b.extend([&[0; 4][..], &hundred, &[0; 4], &hundred].concat());
         count(b, self.pattern.1.len());
         self.pattern.1.iter().for_each(|v| b.extend(v.to_le_bytes()));
-        b.extend([&text(&self.pattern.0)[..], &[0; 12], &hundred, &[0; 8], &hundred, &[0; 4]].concat());
+        b.extend([&text(&self.pattern.0)[..], &[0; 4]].concat());
+        nodes(b, &self.guide);
+        b.extend([&[0; 4][..], &hundred, &[0; 8], &hundred, &[0; 4]].concat());
     }
 }
 
@@ -330,14 +338,17 @@ pub fn unpack(tag: u8, content: &[u8]) -> Option<Item> {
     }
     (d.byte()? == tag).then_some(())?;
     let mut outlines = vec![];
-    for _ in 0..d.number()? {
+    let line = |d: &mut Data| {
         let mut nodes = vec![];
         for _ in 0..d.number()? {
             let [corner, kind] = d.array()?;
-            let at = raw(&mut d)?;
-            nodes.push(Node { corner: corner == 1, at, handles: if kind == 0 { Some([raw(&mut d)?, raw(&mut d)?]) } else { None } });
+            let at = raw(d)?;
+            nodes.push(Node { corner: corner == 1, at, handles: if kind == 0 { Some([raw(d)?, raw(d)?]) } else { None } });
         }
-        outlines.push(nodes);
+        Some(nodes)
+    };
+    for _ in 0..d.number()? {
+        outlines.push(line(&mut d)?);
     }
     let mut lines = vec![];
     for _ in 0..d.number()? {
@@ -354,7 +365,9 @@ pub fn unpack(tag: u8, content: &[u8]) -> Option<Item> {
         values.push(f32::from_le_bytes(d.array()?));
     }
     let pattern = (d.text()?, values);
-    item.shape = Some(Shape { outlines, lines, start, end, settings, pattern });
+    d.take(4)?;
+    let guide = line(&mut d)?;
+    item.shape = Some(Shape { outlines, lines, start, end, settings, pattern, guide });
     Some(item)
 }
 

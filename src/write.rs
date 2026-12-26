@@ -40,7 +40,9 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
         return Err("only designs can be written as .rde; a font can't".into());
     }
     let (mut settled, mut warnings) = settle(doc.clone());
-    one_area_each(settled.objects.as_mut().unwrap_or(&mut vec![]));
+    let objects = settled.objects.get_or_insert_default();
+    only_with_lines(objects, &mut warnings);
+    one_area_each(objects);
     let sewn = sew(&settled);
     warnings.extend(sewn.warnings);
     if sewn.parts.is_empty() {
@@ -84,6 +86,24 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
     warnings.extend(plugin_common::place::lost(doc, "Chroma"));
     warnings.push(Warning::new("not-tried-in-chroma", Severity::Info, None, NOT_TRIED));
     Ok((file(&threads, &items), warnings))
+}
+
+/// Rows that follow a line are only sewn right if the finished lines are known, and those belong to one area.
+fn only_with_lines(objects: &mut Vec<Object>, warnings: &mut Vec<Warning>) {
+    for mut o in std::mem::take(objects) {
+        let known = o.objects.as_ref().is_some_and(|l| !l.is_empty());
+        if o.guide.is_none() || known && o.areas.len() < 2 {
+            objects.push(o);
+        } else if known {
+            warnings.push(Warning::new("guide-flattened", Severity::Changed, Some(&o.id), "a fill of several areas whose rows follow a line became plain lines"));
+            let mut lines = o.objects.take().unwrap_or_default();
+            lines.iter_mut().last().into_iter().for_each(|l| l.after = o.after);
+            objects.extend(lines);
+        } else {
+            warnings.push(Warning::new("guide-left-out", Severity::Changed, Some(&o.id), "rows that follow a line became straight rows"));
+            objects.push(Object { guide: None, ..o });
+        }
+    }
 }
 
 /// A fill of several areas becomes as many fills in a row: nearly all areas in the samples are one outline with its holes.
@@ -385,6 +405,7 @@ fn column(part: &Part, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Opt
         end: if closer { Place(1, end_or(last, &q, wide)) } else { Place(0, end_or(last, &p, wide)) },
         settings,
         pattern: satin_pattern(),
+        guide: vec![],
     })
 }
 
@@ -440,6 +461,7 @@ fn area(part: &Part, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Optio
         settings,
         // the number: how much farther along every row starts, in percent of a stitch
         pattern: ("Tatami".into(), vec![(100.0 / f64::from(s.stagger.unwrap_or(4).max(1))) as f32]),
+        guide: o.guide.as_ref().and_then(|d| line(d)).map(|d| outline(&d)).unwrap_or_default(),
     })
 }
 
@@ -481,5 +503,5 @@ fn run(o: &Object, s: &Stitch, notes: &mut Notes) -> Option<Shape> {
     // The usual one for lines is the same as for satins; a line doesn't have any.
     settings.0[at::UNDERLAY] = UNDER_CENTER_ZIGZAG;
     notes.only_sewn(o, s.bean.unwrap_or(0) > 0 || s.repeats.unwrap_or(1) > 1, "lines that are sewn more than once are so in the stitches, but the file has no known setting for it");
-    Some(Shape { outlines: vec![outline(&d)], lines: vec![], start: Place(0, 0.0), end: Place(0, 1.0), settings, pattern: satin_pattern() })
+    Some(Shape { outlines: vec![outline(&d)], lines: vec![], start: Place(0, 0.0), end: Place(0, 1.0), settings, pattern: satin_pattern(), guide: vec![] })
 }

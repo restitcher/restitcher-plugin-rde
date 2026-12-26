@@ -91,6 +91,11 @@ fn to_line(p: Point, a: Point, b: Point) -> f64 {
     distance(p, [a[0] + t * dx, a[1] + t * dy])
 }
 
+/// How far a point is from an open line.
+pub fn to_path(p: Point, line: &[Point]) -> f64 {
+    line.windows(2).map(|w| to_line(p, w[0], w[1])).fold(f64::MAX, f64::min)
+}
+
 /// Whether an outline ends where it starts.
 pub fn is_closed(nodes: &[Node]) -> bool {
     distance(nodes[0].at, nodes[nodes.len() - 1].at) < 0.05

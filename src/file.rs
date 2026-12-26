@@ -22,6 +22,7 @@
 //!
 //! Points are in 0.1 mm, y down. This is what reading needs. `FORMAT.md` has the rest, `pack.rs` writes it.
 
+use crate::pack::at;
 use embroidery_intent::Point;
 
 const TOO_SHORT: &str = "the file ends too early; is it complete?";
@@ -29,6 +30,8 @@ pub const SECTIONS: usize = 0xa0;
 pub const THREADS: u8 = 0x02;
 pub const COLUMN: u8 = 0x65;
 pub const LINE: u8 = 0x67;
+/// The last byte of a line across that is a cut.
+const CUT: u8 = 2;
 const OBJECTS: std::ops::RangeInclusive<u8> = 0x64..=0x6a;
 pub const NEW_PATH: u8 = 4;
 pub const NO_HANDLES: u8 = 0x80;
@@ -64,12 +67,38 @@ pub struct Object {
     /// Every needle point, in mm.
     pub stitches: Vec<Point>,
     pub outlines: Vec<Vec<Node>>,
-    /// The file says that both sides of this column start at the same end.
-    pub paired: bool,
-    /// The setting for how far apart the stitches are, in mm: in a satin on the same side.
-    pub density: Option<f64>,
+    pub lines: Vec<Across>,
+    pub settings: Settings,
     /// `None` if the file doesn't say it where we can find it.
     pub fill: Option<bool>,
+    /// The line that the rows of a fill follow, in Chroma's wave. Empty in all others.
+    pub guide: Vec<Node>,
+}
+
+/// A line from one place on an outline to another: which outline, and how far along it (0 to 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Across {
+    pub ends: [(usize, f64); 2],
+    /// It takes the shape apart. The others say how the stitches lie.
+    pub is_cut: bool,
+}
+
+/// Lengths in mm. `None` for what isn't there or makes no sense.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Settings {
+    /// In a satin from one stitch to the next on the same side, in a fill from one row to the next but one.
+    pub density: Option<f64>,
+    pub row_stitch: Option<f64>,
+    /// As it is in the file: 2 and more are tenths of a millimeter on both sides, 1 is one side only.
+    pub pull: u8,
+    pub underlay: u8,
+}
+
+impl Object {
+    /// The file says that both sides of this column start at the same end.
+    pub fn is_paired(&self) -> bool {
+        self.lines.first().is_some_and(|l| l.ends == [(0, 0.0), (1, 0.0)])
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,9 +199,9 @@ fn object(tag: u8, content: &[u8]) -> Option<Object> {
         }
     }
     let (name, outlines) = outlines(tag, &mut d).unwrap_or_default();
-    let (paired, density) = lines(d.clone()).unwrap_or_default();
     let fill = if outlines.is_empty() { None } else { is_fill(d.0) };
-    Some(Object { tag, thread, name, stitches, outlines, paired, density, fill })
+    let Rest { lines, settings, guide } = rest(d.clone()).filter(|_| !outlines.is_empty()).unwrap_or(Rest { lines: vec![], settings: None, guide: vec![] });
+    Some(Object { tag, thread, name, stitches, outlines, lines, settings: settings.unwrap_or_default(), fill, guide })
 }
 
 /// The name and the outlines; `d` then stands behind them.
@@ -209,19 +238,53 @@ fn outline(d: &mut Data) -> Option<Vec<Node>> {
     Some(nodes)
 }
 
-/// Whether the first line across a column goes from the start of one side to the start of the other, and the first setting.
-fn lines(mut d: Data) -> Option<(bool, Option<f64>)> {
+/// What stands behind the outlines.
+struct Rest {
+    lines: Vec<Across>,
+    settings: Option<Settings>,
+    /// How many nodes the line has that the rows of a fill follow.
+    guide: Vec<Node>,
+}
+
+fn rest(mut d: Data) -> Option<Rest> {
     let count = d.number()?;
-    let mut paired = false;
-    for i in 0..count {
-        let mut place = || Some((u16::from_le_bytes(d.array()?), f32::from_le_bytes(d.array()?)));
-        let line = (place()?, place()?);
-        d.byte()?;
-        paired |= i == 0 && line == ((0, 0.0), (1, 0.0));
+    let mut lines = vec![];
+    for _ in 0..count {
+        let mut place = || Some((usize::from(u16::from_le_bytes(d.array()?)), f64::from(f32::from_le_bytes(d.array()?))));
+        lines.push(Across { ends: [place()?, place()?], is_cut: false });
+        let kind = d.byte()?;
+        lines.last_mut()?.is_cut = kind == CUT;
     }
     d.take(16)?; // start and end
-    let density = if d.array()? == SETTINGS { d.array().map(f32::from_le_bytes) } else { None };
-    Some((paired, density.map(|v| f64::from(v) / 10.0).filter(|v| (0.1..=5.0).contains(v))))
+    if d.array()? != SETTINGS {
+        return Some(Rest { lines, settings: None, guide: vec![] });
+    }
+    let settings = d.take(crate::pack::SETTINGS).map(Settings::new);
+    let guide = guide(d).unwrap_or_default();
+    Some(Rest { lines, settings, guide })
+}
+
+impl Settings {
+    fn new(b: &[u8]) -> Settings {
+        let length = |at: usize, most: f64| {
+            let v = f64::from(f32::from_le_bytes([0, 1, 2, 3].map(|i| b[at + i]))) / 10.0;
+            Some(v).filter(|v| (0.1..=most).contains(v))
+        };
+        Settings { density: length(at::DENSITY, 5.0), row_stitch: length(at::ROW_STITCH, 12.0), pull: b[at::PULL], underlay: b[at::UNDERLAY] }
+    }
+}
+
+/// The line that the rows of a wave follow. It comes after two texts and the pattern.
+fn guide(mut d: Data) -> Option<Vec<Node>> {
+    for _ in 0..2 {
+        d.take(4)?;
+        d.text()?;
+    }
+    let numbers = usize::try_from(d.number()?).ok()?;
+    d.take(numbers.checked_mul(4)?)?;
+    d.text()?;
+    d.take(4)?;
+    outline(&mut d).filter(|nodes| nodes.len() > 1)
 }
 
 fn is_fill(rest: &[u8]) -> Option<bool> {
