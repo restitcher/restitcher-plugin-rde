@@ -53,7 +53,7 @@ and after, have to pass `restitcher compare`. This plugin passes it for reading 
 converted to Ink/Stitch and compared with Chroma's own stitches. The last one missed by a hair, with nothing to see. The designs are private, so
 they aren't here.
 
-**A later check was less kind:** of 22 designs, 16 of them picked because a change in the reader touched them, 10 pass. So look closely at a converted design.
+**A larger check was less kind:** of 40 designs, picked without looking at how they do, 23 pass. So look closely at a converted design.
 
 Expect small differences: up to 25% more thread in designs with many small satins, because Ink/Stitch adds its own underlay, and more trims.
 
