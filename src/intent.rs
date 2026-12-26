@@ -7,7 +7,7 @@ use crate::across::directions;
 use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
 use crate::pack::{UNDER_CENTER_ZIGZAG, UNDER_NONE, UNDER_ROWS, UNDER_ZIGZAG};
 use crate::pieces::{in_order, pieces, Piece};
-use crate::shape::{between, distance, drawn, is_closed, nest, sides_of_column, to_path, Shape};
+use crate::shape::{between, drawn, is_closed, nest, sides_of_column, to_path, Shape};
 use crate::thread::{self, Column};
 use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlay, UnderlayKind, Underlays, Warning};
 use plugin_common::geometry::{along, length, parse, Matrix};
@@ -35,8 +35,6 @@ const IN_ROWS: f64 = 0.68;
 const OVERLAP: f64 = 0.2;
 /// How far a ragged edge is outside of the shape, on average.
 const RAGGED: f64 = 0.6;
-/// The thread is cut if the next object starts farther away than this.
-const TRIM_FROM: f64 = 3.0;
 
 pub fn document(design: &Design) -> Result<Document, String> {
     let mut out = Out { design, doc: Document::design("rde"), objects: vec![], unknown_threads: 0 };
@@ -57,8 +55,7 @@ pub fn document(design: &Design) -> Result<Document, String> {
         let group = o.word.map(|w| format!("w{w}")).or((made > 1).then(|| format!("g{}", n + 1)));
         out.objects[from..].iter_mut().for_each(|part| part.group = group.clone());
         if let Some((last, end)) = before {
-            // with another thread the machine cuts anyway
-            if last.thread == o.thread && distance(last.stitches[last.stitches.len() - 1], o.stitches[0]) > TRIM_FROM {
+            if last.thread == o.thread && last.is_cut() {
                 out.objects[end - 1].after = Some(After::Trim);
             }
         }

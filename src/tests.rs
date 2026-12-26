@@ -24,7 +24,16 @@ struct More {
     lines: Vec<(u16, f32, u16, f32, u8)>,
     pull: u8,
     guide: Vec<P>,
+    /// The thread is cut at the end.
+    cut: bool,
+    /// Other settings: place, bytes.
+    set: Vec<(usize, Vec<u8>)>,
+    /// A lettering: its letters.
+    letters: Vec<Letter>,
 }
+
+/// A character, how far it was moved, and its parts: tag and outline.
+type Letter = (char, [f64; 2], Vec<(u8, Vec<P>)>);
 
 fn text(s: &str) -> Vec<u8> {
     let units: Vec<u16> = s.encode_utf16().collect();
@@ -38,15 +47,55 @@ fn section(tag: u8, content: &[u8]) -> Vec<u8> {
 }
 
 impl Built {
+    /// Twice as big as its letters are drawn, and 10 mm to the right.
+    fn lettering(&self) -> Vec<u8> {
+        let nodes = |o: &[P]| [(o.len() as u32).to_le_bytes().to_vec(), o.iter().flat_map(|p| [vec![0, 0x80], point(*p)].concat()).collect()].concat();
+        // One line across, at half the height of a bar.
+        let across = [&[1, 0, 0, 0, 0, 0][..], &(95f32 / 340.0).to_le_bytes(), &[0, 0], &(265f32 / 340.0).to_le_bytes(), &[1]].concat();
+        let behind = |under: u8, lines: Vec<u8>| {
+            let mut settings = crate::pack::Settings::new(false);
+            settings.0[at::UNDERLAY] = under;
+            let texts = [vec![0; 4], text("100"), vec![0; 4], text("100"), vec![0; 4], text("Satin"), vec![0; 12], text("100"), vec![0; 8], text("100"), vec![0; 4]];
+            [lines, vec![0; 16], vec![0x6e, 2, 0, 0], settings.0.to_vec(), texts.concat()].concat()
+        };
+        let head = |tag: u8| [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, tag];
+        let mut b = [head(self.tag).to_vec(), vec![0; 4], behind(2, vec![0; 4])].concat();
+        let letters = &self.more.letters;
+        b.extend((letters.iter().filter(|l| l.0 != ' ').count() as u32).to_le_bytes());
+        for (_, _, parts) in letters.iter().filter(|l| l.0 != ' ') {
+            b.extend((parts.len() as u32).to_le_bytes());
+            for (tag, outline) in parts {
+                b.extend([vec![0; 14], head(*tag).to_vec(), vec![1, 0, 0, 0], nodes(outline), behind(0, if *tag == 0x65 { across.clone() } else { vec![0; 4] })].concat());
+            }
+        }
+        b.extend((letters.len() as u32).to_le_bytes());
+        for (c, moved, _) in letters {
+            let mut one = [0; 119];
+            one[0] = *c as u8;
+            one[39..47].copy_from_slice(&moved[0].to_le_bytes());
+            one[47..55].copy_from_slice(&moved[1].to_le_bytes());
+            b.extend(one);
+        }
+        b.extend([text("A font"), vec![0; 22]].concat());
+        let mut matrix = [0.0f64; 16];
+        (matrix[0], matrix[5], matrix[10], matrix[15], matrix[12]) = (2.0, 2.0, 1.0, 1.0, 100.0);
+        b.extend(matrix.iter().flat_map(|v| v.to_le_bytes()));
+        b
+    }
+
     fn content(&self) -> Vec<u8> {
         let mut b = self.thread.to_le_bytes().to_vec();
         b.extend((self.stitches.len() as u32).to_le_bytes());
         for (i, p) in self.stitches.iter().enumerate() {
             b.extend(point(*p));
-            b.extend(if i == 0 { &[4, 7, 7][..] } else { &[0] });
+            let last = i + 1 == self.stitches.len();
+            b.extend(if i == 0 { &[4, 7, 7][..] } else if last && self.more.cut { &[2] } else { &[0] });
         }
         b.extend(text(self.name));
         b.extend([0; 4]);
+        if !self.more.letters.is_empty() {
+            return [b, self.lettering()].concat();
+        }
         if !self.outlines.is_empty() {
             b.extend([2, 0, 0, 0, 0, 1, 0, 0, 0, 0, self.tag]);
             b.extend((self.outlines.len() as u32).to_le_bytes());
@@ -55,7 +104,7 @@ impl Built {
                 b.extend(o.iter().flat_map(|p| [vec![0, 0x80], point(*p)].concat()));
             }
         }
-        if !self.more.lines.is_empty() || !self.more.guide.is_empty() {
+        if !self.more.lines.is_empty() || !self.more.guide.is_empty() || !self.more.set.is_empty() {
             b.extend((self.more.lines.len() as u32).to_le_bytes());
             for (o, x, p, y, kind) in &self.more.lines {
                 b.extend([&o.to_le_bytes()[..], &x.to_le_bytes(), &p.to_le_bytes(), &y.to_le_bytes(), &[*kind]].concat());
@@ -64,6 +113,7 @@ impl Built {
             let mut settings = crate::pack::Settings::new(self.fill == Some(2));
             settings.set(at::DENSITY, if self.fill == Some(2) { 30.0 } else { 4.5 });
             settings.0[at::PULL] = self.more.pull;
+            self.more.set.iter().for_each(|(at, v)| settings.0[*at..at + v.len()].copy_from_slice(v));
             b.extend([0x6e, 2, 0, 0]);
             b.extend(settings.0);
             b.extend([vec![0; 4], text("100"), vec![0; 4], text("100"), vec![0; 4], text("Tatami"), vec![0; 4]].concat());
@@ -313,12 +363,16 @@ fn a_thin_fill_grows_less() {
 fn order_threads_and_trims() {
     let blue = |by| moved(line(), by);
     let red = Built { thread: 1, ..blue(0.0) };
-    // the second starts 10 mm + 1 mm from the end of the first; then another thread; then the first one again
-    let all = objects(&[blue(0.0), blue(10.0), red, blue(500.0)]);
+    let cut = |o: Built| Built { more: More { cut: true, ..o.more.clone() }, ..o };
+    // the thread is cut after the first; then another thread; then the first one again
+    let all = objects(&[cut(blue(0.0)), blue(10.0), cut(red), blue(500.0)]);
     assert_eq!(all.iter().map(|o| o.thread.as_deref().unwrap()).collect::<Vec<_>>(), ["t1", "t1", "t2", "t1"]);
     assert_eq!(all.iter().map(|o| o.after.unwrap()).collect::<Vec<_>>(), [After::Trim, After::Auto, After::Auto, After::Auto]);
     let near = Built { stitches: line().stitches.into_iter().rev().collect(), ..line() };
-    assert_eq!(objects(&[near.clone(), line(), near])[0].after, Some(After::Auto));
+    assert_eq!(objects(&[near.clone(), line(), near.clone()])[0].after, Some(After::Auto));
+    // the file decides, not how far it is
+    assert_eq!(objects(&[line(), blue(500.0)])[0].after, Some(After::Auto));
+    assert_eq!(objects(&[cut(near), line()])[0].after, Some(After::Trim));
 }
 
 #[test]
@@ -422,4 +476,83 @@ fn a_ring_is_not_sewn_twice() {
     let stitches = (0..300).map(|k| { let t = (k as f32 * 1.2).to_radians(); let r = if k % 2 == 0 { 100.0 } else { 70.0 }; (r * t.cos(), r * t.sin()) }).collect();
     let o = &objects(&[Built { stitches, outlines: vec![around(100.0).collect(), inner], more: More { lines, ..More::default() }, ..column() }])[0];
     assert_eq!((o.kind, o.rungs.len()), (ObjectKind::Satin, 4), "{:?}", o.rungs);
+}
+
+fn with(o: Built, set: Vec<(usize, Vec<u8>)>) -> Built {
+    Built { more: More { set, ..o.more.clone() }, ..o }
+}
+
+#[test]
+fn the_underlay_comes_from_the_settings() {
+    let under = |o: Built, kind: u8| {
+        let set = vec![(at::UNDERLAY, vec![kind]), (at::UNDER_ROWS, 50f32.to_le_bytes().to_vec()), (at::UNDER_INSET, 6f32.to_le_bytes().to_vec())];
+        objects(&[with(o, set)]).remove(0).underlay.unwrap()
+    };
+    assert_eq!(under(fill(), 0), Underlays::List(vec![]));
+    let Underlays::List(rows) = under(fill(), 8) else { panic!() };
+    let [rows] = &rows[..] else { panic!() };
+    assert_eq!((rows.kind, rows.inset_mm, &rows.spacing_mm, rows.angle_deg), (UnderlayKind::Rows, Some(0.6), &Some(Size::Fixed(2.5)), Some(90.0)));
+    let Underlays::List(two) = under(column(), 2) else { panic!() };
+    // the line goes there, the zigzag comes back
+    assert_eq!(two.iter().map(|u| (u.kind, u.repeats)).collect::<Vec<_>>(), [(UnderlayKind::Center, Some(1)), (UnderlayKind::Zigzag, Some(1))]);
+    // a kind that isn't known is not made up
+    assert_eq!(under(column(), 69), Underlays::Auto("auto".into()));
+}
+
+#[test]
+fn a_fill_has_its_density_and_goes_past_its_edge() {
+    let one = |set| objects(&[with(fill(), set)]).remove(0);
+    let plain = one(vec![(at::PULL, vec![4])]);
+    let s = plain.stitch.as_ref().unwrap();
+    assert_eq!((&s.spacing_mm, s.pull_mm), (&Some(Size::Fixed(1.5)), Some([0.4; 2])));
+    assert!(!plain.guessed.contains(&"stitch.spacing_mm".to_string()));
+    // Ink/Stitch gets the same as a shape that grows
+    assert_eq!(plain.ext["inkstitch"]["expand_mm"], "0.4");
+    let ragged = one(vec![(at::PULL, vec![1]), (at::RAGGED, vec![1])]);
+    assert_eq!(ragged.stitch.unwrap().pull_mm, Some([0.7; 2]));
+}
+
+/// "A I": two bars, the second moved up by hand by 1 mm on the drawing, 2 mm on the cloth. Between them is a line.
+fn word() -> Built {
+    let bar = |x: f32, y: f32| vec![(x, y), (x + 20.0, y), (x + 20.0, y + 150.0), (x, y + 150.0), (x, y)];
+    let satin = |x: f32, y: f32| (0..100).map(move |i| (x + if i % 2 == 0 { 0.0 } else { 40.0 }, y + 3.0 * i as f32));
+    let stitches = satin(100.0, 0.0).chain((1..10).map(|i| (140.0 + 6.0 * i as f32, 298.0 - 30.0 * i as f32))).chain(satin(200.0, -20.0)).chain([(240.0, 280.0)]);
+    let letters = vec![
+        ('A', [0.0; 2], vec![(0x65, bar(0.0, 0.0)), (0x67, vec![(20.0, 149.0), (47.0, 14.0)])]),
+        (' ', [0.0; 2], vec![]),
+        ('I', [0.0, -10.0], vec![(0x65, bar(50.0, 0.0))]),
+    ];
+    Built { tag: 0x68, name: "", stitches: stitches.collect(), outlines: vec![], fill: None, more: More { letters, ..More::default() }, ..line() }
+}
+
+#[test]
+fn lettering_has_the_shapes_of_its_letters() {
+    let doc = read(&design(&[word()])).unwrap();
+    let all = doc.objects.as_deref().unwrap();
+    assert_eq!(kinds(all), [ObjectKind::Satin, ObjectKind::Run, ObjectKind::Satin]);
+    assert_eq!(all.iter().map(|o| o.name.as_deref().unwrap()).collect::<String>(), "AAI");
+    assert!(all.iter().all(|o| o.group.as_deref() == Some("w1")));
+    // the settings of the lettering, not those of its letters
+    assert!(matches!(&all[0].underlay, Some(Underlays::List(u)) if u.len() == 2));
+    assert_eq!(codes(&doc), []);
+    let across = |o: &Object| {
+        let y = |d: &String| d.split_whitespace().filter_map(|w| w.split_once(',')?.1.parse::<f64>().ok()).collect::<Vec<_>>();
+        o.rails.iter().flatten().flat_map(y).fold([f64::MAX, f64::MIN], |b, v| [b[0].min(v), b[1].max(v)])
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    assert!(near(across(&all[0]), [0.0, 30.0]) && near(across(&all[2]), [-2.0, 28.0]), "{:?} {:?}", across(&all[0]), across(&all[2]));
+}
+
+/// On a curve, for example: the shapes in the file are not where the letters are sewn.
+#[test]
+fn lettering_in_another_place_is_read_from_its_stitches() {
+    let mut other = word();
+    other.stitches.iter_mut().filter(|p| p.0 > 199.0).for_each(|p| p.1 += 100.0);
+    let doc = read(&design(&[other])).unwrap();
+    assert!(doc.warnings.iter().any(|w| w.code == "shape-from-stitches"));
+    // cut off anywhere, it still doesn't crash
+    let whole = word().content();
+    for end in (0..whole.len()).step_by(37) {
+        let _ = read(&[head(), threads(), section(0x68, &file::mix(&whole[..end]))].concat());
+    }
 }

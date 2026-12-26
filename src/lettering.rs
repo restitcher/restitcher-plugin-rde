@@ -54,10 +54,11 @@ pub fn parts(word: &Object, mut d: Data) -> Option<Vec<Object>> {
     let mut left_out = 0;
     for (p, to) in parts.into_iter().zip(ends) {
         let stitches = word.stitches[from..to].to_vec();
+        let cuts = word.cuts.iter().filter(|c| (from..to).contains(c)).map(|c| c - from).collect();
         from = to;
         left_out += usize::from(p.tag != LINE && stitches.len() < FEWEST);
         let name = names[p.letter].to_string();
-        all.push(Object { tag: p.tag, name, stitches, outlines: p.outlines, lines: p.lines, settings: settings.clone(), ..word.clone() });
+        all.push(Object { tag: p.tag, name, stitches, cuts, outlines: p.outlines, lines: p.lines, settings: settings.clone(), ..word.clone() });
     }
     (left_out as f64 <= LEFT_OUT * all.len() as f64).then_some(all)
 }

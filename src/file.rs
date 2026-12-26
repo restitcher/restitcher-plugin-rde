@@ -35,6 +35,7 @@ pub const LINE: u8 = 0x67;
 const CUT: u8 = 2;
 const OBJECTS: std::ops::RangeInclusive<u8> = 0x64..=0x6a;
 pub const NEW_PATH: u8 = 4;
+pub const CUT_AFTER: u8 = 2;
 pub const NO_HANDLES: u8 = 0x80;
 const SETTINGS: [u8; 4] = [0x6e, 2, 0, 0];
 /// How far after the outlines the settings can start.
@@ -67,6 +68,8 @@ pub struct Object {
     pub name: String,
     /// Every needle point, in mm.
     pub stitches: Vec<Point>,
+    /// After which of them the thread is cut.
+    pub cuts: Vec<usize>,
     pub outlines: Vec<Vec<Node>>,
     pub lines: Vec<Across>,
     pub settings: Settings,
@@ -112,6 +115,11 @@ pub struct Under {
 }
 
 impl Object {
+    /// The thread is cut at its end. One or two small stitches can come after the cut.
+    pub fn is_cut(&self) -> bool {
+        self.cuts.last().is_some_and(|c| c + 3 > self.stitches.len())
+    }
+
     /// The file says that both sides of this column start at the same end.
     pub fn is_paired(&self) -> bool {
         self.lines.first().is_some_and(|l| l.ends == [(0, 0.0), (1, 0.0)])
@@ -215,22 +223,26 @@ fn object(tag: u8, content: &[u8]) -> Option<Vec<Object>> {
     let mut d = Data(content);
     let thread = u16::from_le_bytes(d.array()?).into();
     let count = d.number()?;
-    let mut stitches = vec![];
+    let (mut stitches, mut cuts) = (vec![], vec![]);
     for _ in 0..count {
         stitches.push(d.point()?);
-        if d.byte()? == NEW_PATH {
-            d.take(2)?;
+        match d.byte()? {
+            NEW_PATH => drop(d.take(2)?),
+            CUT_AFTER => cuts.push(stitches.len() - 1),
+            _ => {}
         }
     }
     let behind = d.clone();
     let (name, outlines) = outlines(tag, &mut d).unwrap_or_default();
     if tag == LETTERING {
-        let word = Object { tag, thread, name, stitches, outlines: vec![], lines: vec![], settings: Settings::default(), fill: is_fill(d.0), guide: vec![], word: None };
-        return Some(shapes_of(behind).and_then(|d| parts(&word, d)).unwrap_or_else(|| vec![Object { fill: None, ..word }]));
+        let word = Object { tag, thread, name, stitches, cuts, outlines: vec![], lines: vec![], settings: Settings::default(), fill: is_fill(d.0), guide: vec![], word: None };
+        let shapes = shapes_of(behind);
+        let settings = shapes.clone().and_then(rest).and_then(|r| r.settings).unwrap_or_default();
+        return Some(shapes.and_then(|d| parts(&word, d)).unwrap_or_else(|| vec![Object { fill: None, settings, ..word }]));
     }
     let fill = if outlines.is_empty() { None } else { is_fill(d.0) };
     let Rest { lines, settings, guide } = rest(d.clone()).filter(|_| !outlines.is_empty()).unwrap_or(Rest { lines: vec![], settings: None, guide: vec![] });
-    Some(vec![Object { tag, thread, name, stitches, outlines, lines, settings: settings.unwrap_or_default(), fill, guide, word: None }])
+    Some(vec![Object { tag, thread, name, stitches, cuts, outlines, lines, settings: settings.unwrap_or_default(), fill, guide, word: None }])
 }
 
 /// Behind the empty list of outlines that the lettering itself has.
