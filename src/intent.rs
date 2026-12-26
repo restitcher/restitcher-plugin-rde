@@ -5,11 +5,11 @@
 
 use crate::across::directions;
 use crate::file::{Design, Node, Object as Source, COLUMN, LINE};
-use crate::pack::UNDER_NONE;
+use crate::pack::{UNDER_CENTER_ZIGZAG, UNDER_NONE, UNDER_ROWS, UNDER_ZIGZAG};
 use crate::pieces::{in_order, pieces, Piece};
 use crate::shape::{between, distance, drawn, is_closed, nest, sides_of_column, to_path, Shape};
 use crate::thread::{self, Column};
-use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlays, Warning};
+use embroidery_intent::{After, Area, Document, Object, ObjectKind, Point, Severity, Size, Stitch, Thread, Underlay, UnderlayKind, Underlays, Warning};
 use plugin_common::geometry::{along, length, parse, Matrix};
 use plugin_common::pairs::needed;
 use serde_json::json;
@@ -33,6 +33,8 @@ const USUAL_ROWS: f64 = 0.25;
 const IN_ROWS: f64 = 0.68;
 /// Chroma lets neighbors overlap. Without that, a program that sews exactly to the edge leaves gaps.
 const OVERLAP: f64 = 0.2;
+/// How far a ragged edge is outside of the shape, on average.
+const RAGGED: f64 = 0.6;
 /// The thread is cut if the next object starts farther away than this.
 const TRIM_FROM: f64 = 3.0;
 
@@ -66,9 +68,9 @@ pub fn document(design: &Design) -> Result<Document, String> {
     if out.objects.is_empty() {
         return Err("there is nothing in this design that can be sewn".into());
     }
-    let sewn = out.objects.iter().filter(|o| o.kind != ObjectKind::Run).count() as u32;
     let traced = out.objects.iter().filter(|o| o.guessed.iter().any(|g| g == "rails" || g == "path")).count() as u32;
-    out.warn(Severity::Lost, "underlay-unknown", "Chroma's underlay settings can't be read; the next program chooses its own", sewn);
+    let guessed = out.objects.iter().filter(|o| matches!(o.underlay, Some(Underlays::Auto(_)))).count() as u32;
+    out.warn(Severity::Lost, "underlay-unknown", "the underlay of these shapes can't be read; the next program chooses its own", guessed);
     out.warn(Severity::Changed, "shape-from-stitches", "the edges of these satins and lines come from their stitches", traced);
     out.warn(Severity::Lost, "too-few-stitches", "objects of one to three stitches were left out", short);
     out.warn(Severity::Lost, "object-unreadable", "objects that can't be read were left out", design.unreadable);
@@ -93,7 +95,7 @@ impl Out<'_> {
         }
     }
 
-    fn push(&mut self, from: &Source, kind: ObjectKind, o: Object) {
+    fn push(&mut self, from: &Source, kind: ObjectKind, mut o: Object) {
         let known = self.design.threads.get(from.thread);
         self.unknown_threads += u32::from(known.is_none());
         let id = format!("t{}", from.thread + 1);
@@ -109,7 +111,10 @@ impl Out<'_> {
             });
         }
         let name = Some(from.name.clone()).filter(|n| !n.is_empty());
-        let underlay = (kind != ObjectKind::Run).then(|| Underlays::Auto("auto".into()));
+        let angle = o.stitch.as_ref().and_then(|s| s.angle_deg).unwrap_or(0.0);
+        let known = below(from, kind, angle);
+        o.guessed.retain(|g| known.is_none() || g != "underlay");
+        let underlay = (kind != ObjectKind::Run).then(|| known.map_or_else(|| Underlays::Auto("auto".into()), Underlays::List));
         let after = o.after.or(Some(After::Auto));
         self.objects.push(Object { id: format!("o{}", self.objects.len() + 1), name, kind, thread: Some(id), underlay, after, ..o });
     }
@@ -236,9 +241,6 @@ impl Out<'_> {
             exit: Some(o.stitches[o.stitches.len() - 1].map(|v| round(v, 4))),
             ..Default::default()
         });
-        if s.underlay == UNDER_NONE {
-            self.objects.iter_mut().last().into_iter().for_each(|o| o.underlay = Some(Underlays::List(vec![])));
-        }
     }
 
     fn line(&mut self, o: &Source, path: String, guessed: &[&str]) {
@@ -262,27 +264,32 @@ impl Out<'_> {
             shapes = vec![];
         }
         let length = thread::row_stitch(sewn).map(|v| Size::Fixed(round(v, 1)));
-        let spacing = (area > 0.5 && used > 0.5).then(|| Size::Fixed(round((area / (used * IN_ROWS)).clamp(0.15, 1.5), 2)));
-        let measured = [("type", o.fill != Some(true)), ("stitch.angle_deg", true), ("stitch.spacing_mm", spacing.is_some()),
+        // The file has the distance to the next row but one.
+        let known = o.settings.density.filter(|_| o.fill == Some(true)).map(|v| Size::Fixed(round(v / 2.0, 3)));
+        let measured_spacing = known.is_none();
+        let spacing = known.or((area > 0.5 && used > 0.5).then(|| Size::Fixed(round((area / (used * IN_ROWS)).clamp(0.15, 1.5), 2))));
+        let measured = [("type", o.fill != Some(true)), ("stitch.angle_deg", true), ("stitch.spacing_mm", measured_spacing && spacing.is_some()),
                         ("stitch.length_mm", length.is_some()), ("underlay", true)];
         let guessed: Vec<String> = measured.iter().filter(|m| m.1).map(|m| m.0.to_string()).collect();
         let angle = round(thread::direction(sewn).0, 1) % 180.0;
         let filled: Vec<_> = nest(shapes).into_iter().filter(|f| f.outline.nodes.len() > 1).collect();
         let only = filled.len() == 1;
+        let beyond = (o.settings.underlay.is_some() && o.fill == Some(true)).then(|| f64::from(o.settings.pull.min(20)) / 10.0 + if o.settings.ragged { RAGGED } else { 0.0 });
         for f in filled {
             // Where Chroma starts and ends is not a setting: it is the first and the last stitch on the shape.
             let mut on = sewn.iter().filter(|p| only || f.outline.touches(**p, 1.0));
             let ends = on.next().zip(on.next_back()).unwrap_or((&sewn[0], &sewn[sewn.len() - 1]));
             let holes = f.holes.iter().filter(|h| h.nodes.len() > 1).map(|h| ring(&h.nodes)).collect();
-            let expand = round(OVERLAP.min(f.outline.width() / 10.0), 2); // a stem would become much thicker
-            let ink = json!({"expand_mm": expand.to_string()}).as_object().cloned().unwrap_or_default();
+            // The file says how far the rows go past the edge. Without that: a little, but a stem would become much thicker.
+            let expand = beyond.map_or_else(|| round(OVERLAP.min(f.outline.width() / 10.0), 2), |v| round(v, 2));
+            let ink = json!({"expand_mm": expand.to_string()}).as_object().cloned().filter(|_| expand > 0.0);
             self.push(o, ObjectKind::Fill, Object {
                 areas: vec![Area { outline: ring(&f.outline.nodes), holes }],
-                stitch: Some(Stitch { spacing_mm: spacing.clone(), length_mm: length.clone(), angle_deg: Some(angle), ..Default::default() }),
+                stitch: Some(Stitch { spacing_mm: spacing.clone(), length_mm: length.clone(), angle_deg: Some(angle), pull_mm: beyond.map(|v| [round(v, 2); 2]), ..Default::default() }),
                 entry: Some(ends.0.map(|v| round(v, 4))),
                 exit: Some(ends.1.map(|v| round(v, 4))),
                 guessed: guessed.clone(),
-                ext: [("inkstitch".to_string(), ink)].into(),
+                ext: ink.map(|ink| ("inkstitch".to_string(), ink)).into_iter().collect(),
                 ..Default::default()
             });
         }
@@ -304,6 +311,24 @@ fn in_line(sides: &[Vec<Point>; 2], rungs: Vec<[Point; 2]>) -> Vec<[Point; 2]> {
         fits
     };
     rungs.into_iter().filter(on).collect()
+}
+
+/// The underlay as the file has it, or `None` if it doesn't say.
+fn below(o: &Source, kind: ObjectKind, angle: f64) -> Option<Vec<Underlay>> {
+    let u = o.settings.underlay?;
+    let layer = |kind| Underlay { kind, inset_mm: None, spacing_mm: None, length_mm: None, angle_deg: None, repeats: None };
+    let center = Underlay { length_mm: u.stitch, ..layer(UnderlayKind::Center) };
+    let zigzag = Underlay { inset_mm: u.inset, spacing_mm: u.zigzag.map(Size::Fixed), ..layer(UnderlayKind::Zigzag) };
+    let across = round((angle + 90.0) % 180.0, 1);
+    let rows = Underlay { inset_mm: u.inset, spacing_mm: u.rows.map(Size::Fixed), length_mm: u.stitch, angle_deg: Some(across), ..layer(UnderlayKind::Rows) };
+    match (u.kind, kind) {
+        (UNDER_NONE, _) => Some(vec![]),
+        (UNDER_ROWS, ObjectKind::Fill) => Some(vec![rows]),
+        // The line goes there, the zigzag comes back.
+        (UNDER_CENTER_ZIGZAG, ObjectKind::Satin) => Some([center, zigzag].map(|u| Underlay { repeats: Some(1), ..u }).into()),
+        (UNDER_ZIGZAG, ObjectKind::Satin) => Some(vec![Underlay { inset_mm: Some(0.0), ..zigzag }]),
+        _ => None,
+    }
 }
 
 /// How far a satin is sewn past its sides.

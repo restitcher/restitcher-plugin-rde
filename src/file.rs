@@ -91,7 +91,21 @@ pub struct Settings {
     pub row_stitch: Option<f64>,
     /// As it is in the file: 2 and more are tenths of a millimeter on both sides, 1 is one side only.
     pub pull: u8,
-    pub underlay: u8,
+    /// The rows of a fill end in a ragged line outside of the edge.
+    pub ragged: bool,
+    /// `None`: this object says nothing about it.
+    pub underlay: Option<Under>,
+}
+
+/// What is sewn below. Lengths in mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Under {
+    /// See `pack::UNDER_...`.
+    pub kind: u8,
+    pub rows: Option<f64>,
+    pub zigzag: Option<f64>,
+    pub inset: Option<f64>,
+    pub stitch: Option<f64>,
 }
 
 impl Object {
@@ -270,7 +284,14 @@ impl Settings {
             let v = f64::from(f32::from_le_bytes([0, 1, 2, 3].map(|i| b[at + i]))) / 10.0;
             Some(v).filter(|v| (0.1..=most).contains(v))
         };
-        Settings { density: length(at::DENSITY, 5.0), row_stitch: length(at::ROW_STITCH, 12.0), pull: b[at::PULL], underlay: b[at::UNDERLAY] }
+        let under = Under {
+            kind: b[at::UNDERLAY],
+            rows: length(at::UNDER_ROWS, 20.0).map(|v| v / 2.0),
+            zigzag: length(at::UNDER_ZIGZAG, 20.0),
+            inset: length(at::UNDER_INSET, 5.0),
+            stitch: length(at::UNDER_STITCH, 12.0),
+        };
+        Settings { density: length(at::DENSITY, 5.0), row_stitch: length(at::ROW_STITCH, 12.0), pull: b[at::PULL], ragged: b[at::RAGGED] == 1, underlay: Some(under) }
     }
 }
 

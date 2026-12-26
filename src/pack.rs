@@ -73,10 +73,14 @@ pub mod at {
     pub const UNDERLAY: usize = 25;
     /// Half of the distance between the rows of an underlay.
     pub const UNDER_ROWS: usize = 26;
+    /// From one stitch to the next on the same side, in tenths of a millimeter.
+    pub const UNDER_ZIGZAG: usize = 30;
     pub const UNDER_INSET: usize = 38;
     pub const UNDER_STITCH: usize = 42;
     /// Pull compensation: 2 to 5 are tenths of a millimeter on both sides; 1 is 0.4 mm on one of them.
     pub const PULL: usize = 106;
+    /// 1: the rows of a fill end 0.3 to 1.0 mm farther out, some more and some less.
+    pub const RAGGED: usize = 110;
     /// 1: every other stitch is shorter inside of tight curves.
     pub const SHORT: usize = 47;
 }
