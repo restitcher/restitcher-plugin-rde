@@ -267,6 +267,14 @@ fn pull_and_underlay_are_settings_too() {
     assert_eq!(all[0].stitch.as_ref().unwrap().pull_mm, Some([0.3; 2]));
     let Some(Underlays::List(under)) = &all[1].underlay else { panic!() };
     assert_eq!((under[1].kind, under[1].inset_mm, number(&under[1].spacing_mm)), (UnderlayKind::Zigzag, Some(0.4), 2.0));
+    // a zigzag alone would go up to the edges, so one that doesn't gets a line too
+    for (inset, layers) in [(0.8, 2), (0.0, 1)] {
+        let mut column = satin();
+        column["underlay"] = json!([{"type": "zigzag", "inset_mm": inset, "spacing_mm": 2.0, "repeats": 1}]);
+        let all = back(&written(&doc(json!([column]))));
+        let Some(Underlays::List(under)) = &all[0].underlay else { panic!() };
+        assert_eq!((under.len(), under[layers - 1].inset_mm), (layers, Some(inset)));
+    }
     // one end more than the other can't be a setting
     let mut area = fill();
     area["stitch"]["pull_mm"] = json!([0.0, 0.6]);

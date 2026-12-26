@@ -231,10 +231,12 @@ fn underlay(o: &Object, under: &[Underlay], settings: &mut Settings, notes: &mut
     let has = |kind| under.iter().any(|u| u.kind == kind);
     let (center, edge, zigzag, rows) = (has(UnderlayKind::Center), has(UnderlayKind::Edge), has(UnderlayKind::Zigzag), has(UnderlayKind::Rows));
     let fill = o.kind == ObjectKind::Fill;
+    // Chroma sews a zigzag without a center line up to the edges, where it would show.
+    let set_back = under.iter().any(|u| u.kind == UnderlayKind::Zigzag && u.inset_mm.is_some_and(|v| v > 0.2));
     settings.0[at::UNDERLAY] = match () {
         _ if under.is_empty() => UNDER_NONE,
         _ if fill => UNDER_ROWS,
-        _ if zigzag && !center => UNDER_ZIGZAG,
+        _ if zigzag && !center && !set_back => UNDER_ZIGZAG,
         _ => UNDER_CENTER_ZIGZAG,
     };
     let across = |u: &Underlay| (u.angle_deg.unwrap_or(0.0) - o.stitch.as_ref().and_then(|s| s.angle_deg).unwrap_or(0.0)).rem_euclid(180.0);

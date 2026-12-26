@@ -594,3 +594,11 @@ fn both_layers_of_a_letter_stay() {
     assert_eq!(kinds(&all), [ObjectKind::Satin; 2]);
     assert_eq!(all[0].rails, all[1].rails);
 }
+
+/// A wave often carries the unused underlay setting of a satin.
+#[test]
+fn a_wave_has_no_underlay_of_a_satin() {
+    let wave = Built { more: More { guide: vec![(150.0, 0.0), (155.0, 150.0), (150.0, 300.0)], ..More::default() }, ..fill() };
+    let under = objects(&[with(wave, vec![(at::UNDERLAY, vec![2])])]).remove(0).underlay;
+    assert_eq!(under, Some(Underlays::List(vec![])));
+}

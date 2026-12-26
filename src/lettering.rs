@@ -26,6 +26,8 @@ const LEFT_OUT: f64 = 0.1;
 const USUAL_DENSITY: f64 = 0.4;
 const SAME_PLACE: f64 = 0.5;
 const MOSTLY: f64 = 0.8;
+/// Times the thread of one layer. With its underlay, one layer has up to 1.4.
+const TWO_LAYERS: f64 = 1.6;
 
 struct Part {
     tag: u8,
@@ -101,6 +103,10 @@ fn layers(parts: &[Part], stitches: &[Point], ends: &mut [usize], density: f64) 
         let (from, to) = (begin(ends, first), ends[last]);
         let all: f64 = (first..=last).map(needs).sum();
         let sewn = length(&stitches[from..to]);
+        // Thread for one layer only: the other one isn't sewn.
+        if length(&stitches[begin(ends, j)..ends[j]]) < TWO_LAYERS * needs(j) {
+            continue;
+        }
         let (mut at, mut gone, mut wanted) = (from, 0.0, 0.0);
         for (m, end) in ends.iter_mut().enumerate().take(last).skip(first) {
             wanted += needs(m) / all.max(1e-9) * sewn;

@@ -332,6 +332,8 @@ fn below(o: &Source, kind: ObjectKind, angle: f64) -> Option<Vec<Underlay>> {
     let rows = Underlay { inset_mm: u.inset, spacing_mm: u.rows.map(Size::Fixed), length_mm: u.stitch, angle_deg: Some(across), ..layer(UnderlayKind::Rows) };
     match (u.kind, kind) {
         (UNDER_NONE, _) => Some(vec![]),
+        // A wave with the underlay of a satin has none.
+        (UNDER_CENTER_ZIGZAG | UNDER_ZIGZAG, ObjectKind::Fill) if !o.guide.is_empty() => Some(vec![]),
         (UNDER_ROWS, ObjectKind::Fill) => Some(vec![rows]),
         // The line goes there, the zigzag comes back.
         (UNDER_CENTER_ZIGZAG, ObjectKind::Satin) => Some([center, zigzag].map(|u| Underlay { repeats: Some(1), ..u }).into()),
