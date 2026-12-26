@@ -22,6 +22,8 @@ const SATIN: f64 = 0.25;
 const PARALLEL: f64 = 0.6;
 /// An outline with less than this part of the stitches is a detail or a hole, not the shape that is sewn.
 const HELD: f64 = 0.15;
+/// One that lies in no other is a shape with this part of the stitches that its size calls for.
+const ENOUGH: f64 = 0.4;
 /// In a hole lies at most this much thread, compared with around it. The machine does cross holes, so it isn't zero.
 const HOLE: f64 = 0.25;
 /// A shape with thread on less of it than this isn't what was sewn.
@@ -372,10 +374,14 @@ fn parts(all: Vec<Shape>, sewn: &[Point]) -> Parts {
     let held: Vec<f64> = all.iter().map(|s| s.share(sewn)).collect();
     let most = held.iter().copied().fold(0.0, f64::max);
     let first = held.iter().position(|h| *h == most);
-    let is_shape = |i: usize| held[i] >= HELD || (most < HELD && Some(i) == first);
+    // Of many shapes side by side, every one has only a few of the stitches: as many as its size says.
+    let own: Vec<bool> = all.iter().enumerate().map(|(i, s)| !s.is_thin() && !all.iter().enumerate().any(|(k, a)| k != i && s.is_in(a))).collect();
+    let area: f64 = all.iter().zip(&own).filter(|(_, own)| **own).map(|(s, _)| s.area).sum();
+    let filled = |i: usize| own[i] && held[i] > 0.0 && held[i] >= ENOUGH * all[i].area / area;
+    let is_shape: Vec<bool> = (0..all.len()).map(|i| held[i] >= HELD || filled(i) || (most < HELD && Some(i) == first)).collect();
     let (mut shapes, mut rest) = (vec![], vec![]);
     for (i, s) in all.into_iter().enumerate() {
-        if is_shape(i) { &mut shapes } else { &mut rest }.push(s);
+        if is_shape[i] { &mut shapes } else { &mut rest }.push(s);
     }
     let (holes, details) = rest.into_iter().partition(|s| is_hole(s, &shapes, sewn));
     Parts { shapes, holes, details }

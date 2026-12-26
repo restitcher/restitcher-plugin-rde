@@ -3,8 +3,9 @@
 
 use crate::file::{outline, rest, Across, Data, Node, Object, Settings, LINE};
 use crate::intent::FEWEST;
-use crate::shape::{distance, drawn, to_path, Shape};
+use crate::shape::{distance, drawn, share, to_path, Shape};
 use embroidery_intent::Point;
+use plugin_common::geometry::length;
 
 pub const LETTERING: u8 = 0x68;
 /// Bytes per character behind the letters, and where in them it says how far it was moved by hand.
@@ -20,6 +21,11 @@ const CLOSE: f64 = 0.35;
 const SKIPPED: f64 = 4.0;
 /// Chroma leaves out parts that are too small. With more of them than this, it is the stitches that are shared wrongly.
 const LEFT_OUT: f64 = 0.1;
+
+/// In mm: the usual density of a lettering, and how close two layers of a letter have to be.
+const USUAL_DENSITY: f64 = 0.4;
+const SAME_PLACE: f64 = 0.5;
+const MOSTLY: f64 = 0.8;
 
 struct Part {
     tag: u8,
@@ -48,7 +54,8 @@ pub fn parts(word: &Object, mut d: Data) -> Option<Vec<Object>> {
     if !same_size(&parts, &word.stitches) {
         return None;
     }
-    let ends = shared(&parts, &word.stitches)?;
+    let mut ends = shared(&parts, &word.stitches)?;
+    layers(&parts, &word.stitches, &mut ends, settings.density.unwrap_or(USUAL_DENSITY));
     // The stitches are shared by where they are, which can be a few wrong at the end of a part. A cut is always at the end of one.
     let cut_after: Vec<usize> = word.cuts.iter().filter_map(|c| (0..ends.len()).min_by_key(|k| ends[*k].abs_diff(c + 1))).collect();
     let mut from = 0;
@@ -63,6 +70,51 @@ pub fn parts(word: &Object, mut d: Data) -> Option<Vec<Object>> {
         all.push(Object { tag: p.tag, name, stitches, cuts, outlines: p.outlines, lines: p.lines, settings: settings.clone(), ..word.clone() });
     }
     (left_out as f64 <= LEFT_OUT * all.len() as f64).then_some(all)
+}
+
+/// Some fonts sew a letter in two layers. Every needle point fits both of them, so one would get all: divide them by the thread that each part needs.
+fn layers(parts: &[Part], stitches: &[Point], ends: &mut [usize], density: f64) {
+    let lines: Vec<Vec<Vec<Point>>> = parts.iter().map(|p| p.outlines.iter().map(|o| drawn(o)).collect()).collect();
+    let begin = |ends: &[usize], k: usize| if k == 0 { 0 } else { ends[k - 1] };
+    let covers = |a: usize, b: usize| {
+        let shapes: Vec<Shape> = parts[a].outlines.iter().cloned().map(Shape::new).collect();
+        let on = |p: Point| shapes.iter().filter(|s| s.contains(p)).count() % 2 == 1 || lines[a].iter().any(|l| to_path(p, l) < SAME_PLACE);
+        let points: Vec<Point> = lines[b].iter().flatten().copied().collect();
+        !points.is_empty() && share(&points, 100, on) > MOSTLY
+    };
+    let needs = |k: usize| match (&lines[k][..], parts[k].tag) {
+        (l, LINE) => l.iter().map(|l| length(l)).sum::<f64>(),
+        ([a, b], _) => {
+            let turned = distance(a[0], b[0]) + distance(a[a.len() - 1], b[b.len() - 1]) > distance(a[0], b[b.len() - 1]) + distance(a[a.len() - 1], b[0]);
+            let back: Vec<Point> = if turned { b.clone() } else { b.iter().rev().copied().collect() };
+            2.0 / density * area(&[a.clone(), back].concat())
+        }
+        (l, _) => 2.0 / density * l.iter().map(|l| area(l)).sum::<f64>(),
+    };
+    for k in (0..parts.len()).filter(|k| parts[*k].tag != LINE) {
+        if ends[k] - begin(ends, k) >= FEWEST {
+            continue;
+        }
+        let same = (0..parts.len()).filter(|j| *j != k && parts[*j].letter == parts[k].letter && parts[*j].tag != LINE);
+        let Some(j) = same.filter(|j| ends[*j] - begin(ends, *j) >= 4 * FEWEST && covers(*j, k)).min_by_key(|j| j.abs_diff(k)) else { continue };
+        let (first, last) = (j.min(k), j.max(k));
+        let (from, to) = (begin(ends, first), ends[last]);
+        let all: f64 = (first..=last).map(needs).sum();
+        let sewn = length(&stitches[from..to]);
+        let (mut at, mut gone, mut wanted) = (from, 0.0, 0.0);
+        for (m, end) in ends.iter_mut().enumerate().take(last).skip(first) {
+            wanted += needs(m) / all.max(1e-9) * sewn;
+            while at + 1 < to && gone < wanted {
+                gone += distance(stitches[at], stitches[at + 1]);
+                at += 1;
+            }
+            *end = at;
+        }
+    }
+}
+
+fn area(ring: &[Point]) -> f64 {
+    (ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>() / 2.0).abs()
 }
 
 /// Those of the lettering count for all its letters.

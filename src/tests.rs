@@ -571,3 +571,26 @@ fn lettering_in_another_place_is_read_from_its_stitches() {
         let _ = read(&[head(), threads(), section(0x68, &file::mix(&whole[..end]))].concat());
     }
 }
+
+/// Petals: each has only a tenth of the stitches.
+#[test]
+fn many_shapes_in_one_fill_are_all_filled() {
+    let left = |k: usize| 200.0 * k as f32;
+    let petal = |k: usize| square(0.0, 150.0).into_iter().map(|p| (p.0 + left(k), p.1)).collect();
+    let stitches = (0..10).flat_map(|k| rows([left(k), left(k) + 150.0], [0.0, 150.0], None)).collect();
+    let o = objects(&[Built { stitches, outlines: (0..10).map(petal).collect(), ..fill() }]);
+    assert_eq!((o.len(), kinds(&o)), (10, vec![ObjectKind::Fill; 10]));
+}
+
+/// Some fonts sew every letter twice, one satin on the other.
+#[test]
+fn both_layers_of_a_letter_stay() {
+    let mut twice = word();
+    let bar: Vec<P> = twice.stitches[..100].to_vec();
+    twice.stitches = [bar.clone(), bar].concat();
+    let part = twice.more.letters[0].2[0].clone();
+    twice.more.letters = vec![('A', [0.0; 2], vec![part.clone(), part])];
+    let all = objects(&[twice]);
+    assert_eq!(kinds(&all), [ObjectKind::Satin; 2]);
+    assert_eq!(all[0].rails, all[1].rails);
+}
