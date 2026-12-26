@@ -69,6 +69,11 @@ pub mod at {
     /// 1: the thread is secured there.
     pub const LOCK_START: usize = 18;
     pub const LOCK_END: usize = 19;
+    /// How the rows of a fill run: `WAVE` along its guide line, 5 in nearly all others. Without it Chroma sews straight rows as soon as it
+    /// makes the stitches itself, guide line or not.
+    pub const ROWS: usize = 17;
+    /// `CUT`: the thread is cut after this object. 0: it isn't.
+    pub const AFTER: usize = 67;
     /// See `UNDER_...`.
     pub const UNDERLAY: usize = 25;
     /// How a line is sewn, in files of version 19: `TWICE`, `TRIPLE` or once. Later the outline itself goes there and back.
@@ -86,6 +91,8 @@ pub mod at {
     /// 1: every other stitch is shorter inside of tight curves.
     pub const SHORT: usize = 47;
 }
+pub const WAVE: u8 = 13;
+pub const CUT: u8 = 2;
 pub const UNDER_NONE: u8 = 0;
 /// A center line, and back in a zigzag inside of the edges.
 pub const UNDER_CENTER_ZIGZAG: u8 = 2;
@@ -128,7 +135,7 @@ impl Settings {
         let mut s = Settings([0; SETTINGS]);
         USUAL.iter().for_each(|(at, v)| s.set(*at, *v));
         USUAL_BYTES.iter().chain(&USUAL_LAST).for_each(|(at, v)| s.0[*at] = *v);
-        for (at, satin, rows) in [(52, 0, 2), (67, 0, 2), (145, 5, 0), (181, 1, 0)] {
+        for (at, satin, rows) in [(52, 0, 2), (145, 5, 0), (181, 1, 0)] {
             s.0[at] = if fill { rows } else { satin };
         }
         s

@@ -145,6 +145,17 @@ fn a_fill_comes_back() {
     assert!((s.angle_deg.unwrap() - 30.0).abs() < 3.0 && number(&s.length_mm) == 3.5, "{s:?}");
 }
 
+/// Chroma keeps the wave only with both: the line, and the setting that says to follow it.
+#[test]
+fn a_wave_is_marked_as_one() {
+    let mut wave = fill();
+    wave["guide"] = json!("M 0,25 C 10,15 20,35 30,25");
+    wave["objects"] = json!([{"id": "lines", "type": "run", "path": "M 0,12 C 10,2 20,22 30,12 L 30,17 C 20,27 10,7 0,17", "stitch": {"length_mm": 2}}]);
+    let w = written(&doc(json!([wave, fill()])));
+    let of = |k: usize| { let s = w.items[k].shape.as_ref().unwrap(); (s.guide.len(), s.settings.0[at::ROWS]) };
+    assert_eq!([of(0), of(1)], [(2, 13), (0, 5)]);
+}
+
 #[test]
 fn lines_and_loose_stitches() {
     let loose = json!({"id": "m", "type": "manual", "name": "By hand", "thread": "blue", "points": [[0, 0], [3, 1], [6, 0], [9, 1], [15, 0]]});
@@ -162,8 +173,24 @@ fn cuts_stops_and_threads() {
     assert_eq!(w.items.iter().map(|i| i.thread).collect::<Vec<_>>(), [0, 0, 0, 1, 1, 2]);
     assert_eq!(w.items.iter().map(|i| i.stitches[0].1).collect::<Vec<_>>(), [4, 0, 0, 4, 0, 4]);
     assert_eq!(w.items.iter().map(|i| i.stitches.last().unwrap().1).collect::<Vec<_>>(), [0, 2, 2, 0, 2, 2]);
+    // The setting says it too. Without it Chroma forgets the cut as soon as it makes the stitches again.
+    assert_eq!(w.items.iter().map(|i| i.shape.as_ref().unwrap().settings.0[at::AFTER]).collect::<Vec<_>>(), [0, 2, 2, 0, 2, 2]);
     assert!(w.items.iter().all(|i| i.stitches[..i.stitches.len() - 1].iter().all(|s| s.1 != CUT_AFTER)));
     assert_eq!(head(&w.bytes, 8), 3);
+}
+
+/// The setting used to be 2 in all fills and 0 in everything else.
+#[test]
+fn every_kind_of_shape_says_whether_it_is_cut() {
+    for (kind, mut o) in [("satin", satin()), ("fill", fill()), ("run", run())] {
+        for (after, wanted) in [("trim", 2), ("sew", 0)] {
+            o["after"] = json!(after);
+            o["thread"] = json!("red");
+            let next = json!({"id": "n", "type": "run", "thread": "red", "path": "M 60,60 L 70,60"});
+            let w = written(&doc(json!([o, next])));
+            assert_eq!((w.items[0].shape.as_ref().unwrap().settings.0[at::AFTER], w.items[0].stitches.last().unwrap().1), (wanted, wanted), "{kind} {after}");
+        }
+    }
 }
 
 #[test]
@@ -198,9 +225,9 @@ fn a_border_with_bends_says_what_belongs_together() {
 }
 
 #[test]
-fn it_always_says_that_nobody_tried_it() {
+fn a_plain_design_needs_no_note() {
     let w = written(&doc(json!([run()])));
-    assert_eq!(w.warnings.iter().map(|w| (w.code.as_str(), w.severity)).collect::<Vec<_>>(), [("not-tried-in-chroma", Severity::Info)]);
+    assert!(w.warnings.is_empty(), "{:?}", w.warnings);
     assert!(write(&doc(json!([]))).unwrap_err().contains("nothing in this design"));
     let font = Document { kind: Kind::Font, ..Document::design("test") };
     assert!(write(&font).unwrap_err().contains("a font can't"));

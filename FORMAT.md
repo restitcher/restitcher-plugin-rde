@@ -88,6 +88,7 @@ instead of 622. The 460 are the first ones of the list below, at the same places
 | 0 | f32 density. Satins: distance on the same side (1.03 - 1.07 times that; not in petals and other fans, they are sewn with less). Fills: distance to the next row but one | measured |
 | 4 | f32 stitch length of lines | measured |
 | 9 | f32 stitch length in the rows of a fill | measured, exact |
+| 17 | u8 how the rows of a fill run: 13 along the extra line (a wave), 5 straight. 8 was in 6 fills, not known | measured: 13 in all 108 waves and nowhere else |
 | 18, 19 | u8 the thread is secured at the start, at the end | measured |
 | 25 | u8 underlay: 0 none, 2 a center line there and a zigzag inside the edges back, 4 a line there and a zigzag up to the edges back, 8 rows across a fill (on a satin: nothing). Added to them: 1 a line along the edges, 16 rows far from each other, 64 a center line. So 5 is a line along the edges and a zigzag there and back, 69 the same with a center line there and the zigzag back | seen in pictures; in 2 and 4 each layer is sewn once, not there and back |
 | 26 | f32 half the distance between the rows of underlay in a fill | measured for 20 and 50, about 900 fills |
@@ -95,7 +96,8 @@ instead of 622. The 460 are the first ones of the list below, at the same places
 | 38 | f32 how far the underlay stays from the edge | measured for 2 and 6 |
 | 42 | f32 stitch length of the underlay | measured for 15 and 30 |
 | 47 | u8 shorter stitches inside of tight curves | seen |
-| 52, 67 | u8 0 satin, 2 rows | 52 measured, 67 seen |
+| 52 | u8 0 satin, 2 rows | measured |
+| 67 | u8 2: the thread is cut after this object, 0: it is not. Chroma goes by this, not by the flag of the last point, when it makes the stitches again | measured: the two agree in all but 9 of 38,900 objects |
 | 85 | u8 only in version 19, for lines: 0 once, 5 there and back, 6 every stitch three times. In version 21 it is 0 and the outline itself goes back | measured: right for 1,792 of 1,807 lines |
 | 106 | u8 pull compensation of satins with a closed outline: 2 to 5 are tenths of a millimeter on both sides, 1 is 0.4 mm on one of them. With two open sides it is always 0 in version 21; in version 19 it counts there too. In fills: tenths of a millimeter at both ends of a row, 1 too | measured on about 400 satins; fills on the samples that have it |
 | 110 | u8 1: a ragged edge. The rows of a fill end 0.3 to 1.0 mm farther out, 0.6 on average, the same in big and small shapes | measured |
@@ -126,5 +128,4 @@ among the parts, in order, by where they are.
 - In 107 different files all objects of type 0x64, 0x65, 0x67 and 0x69 come out byte for byte the same when they are read and written again; so do
   0x66 without the extra curve.
 - Written files were taken apart by a second parser, and sewn again from only their outlines, directions, starts, ends and settings. That gives the
-  stitches in the file in 51 of 56 designs. It shows that shapes and stitches belong together, not that Chroma reads them the same way.
-- The one thing that is missing: **nobody has opened a written file in Chroma.** If you can, please [say how it went](https://github.com/restitcher/restitcher-plugin-rde/issues).
+  stitches in the file in 51 of 56 designs. It shows that shapes and stitches belong together.

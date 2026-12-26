@@ -1,5 +1,4 @@
 //! From the embroidery intent format to a Chroma design: shapes with their settings, and the stitches that belong to them.
-//! Nobody has opened such a file in Chroma yet, so every design comes with a note that says so.
 
 use crate::file::{Thread as Yarn, LONGEST_NAME};
 use crate::pack::*;
@@ -12,8 +11,6 @@ use std::collections::BTreeMap;
 
 const COLUMN: u8 = crate::file::COLUMN;
 const LINE: u8 = crate::file::LINE;
-const NOT_TRIED: &str = "nobody has opened a file from this plugin in Chroma yet. Look at the design there before you sew it, and please tell us \
-    whether it works: https://github.com/restitcher/restitcher-plugin-rde/issues";
 const UNDERLAY: &str = "the underlay is in the stitches, but Chroma's setting next to them means a slightly different one";
 
 /// What the settings of the file can't say: a code, a text, and the objects it is about.
@@ -84,7 +81,6 @@ pub fn write(doc: &Document) -> Result<(Vec<u8>, Vec<Warning>), String> {
     }
     warnings.extend(notes.into_warnings());
     warnings.extend(plugin_common::place::lost(doc, "Chroma"));
-    warnings.push(Warning::new("not-tried-in-chroma", Severity::Info, None, NOT_TRIED));
     Ok((file(&threads, &items), warnings))
 }
 
@@ -179,6 +175,13 @@ fn shape(part: &Part, cut: [bool; 2], notes: &mut Notes) -> Option<(u8, Shape)> 
     notes.only_sewn(o, s.pattern.as_ref().is_some_and(|p| p != "parallel" && p != "plain"), "the pattern of a satin or fill has no counterpart, so it is sewn plain");
     for ((at, wanted), cut) in [(at::LOCK_START, &s.lock_start), (at::LOCK_END, &s.lock_end)].into_iter().zip(cut) {
         shape.settings.0[at] = u8::from(cut && wanted.as_deref() != Some("none"));
+    }
+    // The stitches say it too, but they are gone as soon as somebody changes a setting.
+    if cut[1] {
+        shape.settings.0[at::AFTER] = CUT;
+    }
+    if !shape.guide.is_empty() {
+        shape.settings.0[at::ROWS] = WAVE;
     }
     Some((tag, shape))
 }

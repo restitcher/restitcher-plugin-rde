@@ -5,10 +5,6 @@ Moves Chroma designs (`.rde`) to other embroidery programs, and designs from oth
 > **No affiliation.** This is an independent project. It is not affiliated with, endorsed by or supported by Ricoma, the maker of Chroma, or any
 > other company. Names and trademarks belong to their owners and are only used to say which files are meant.
 
-> **Writing `.rde` files is new and has not been tested in Chroma yet.** We don't have the program. The files follow everything we could learn from
-> real ones, but nobody has loaded one so far. Look at the design in Chroma before you sew it, keep your original, and please
-> [tell us](https://github.com/restitcher/restitcher-plugin-rde/issues) whether it worked: which version of Chroma, and what looked wrong.
-
 For your own designs and for designs you may edit.
 
 ## Install
@@ -41,7 +37,8 @@ Restitcher tells you about both.
 
 - **Satins, fills, lines and loose stitches,** each with its outline, its settings and its stitches, in order, with threads, cuts and stops.
   Lettering comes as the shapes of its letters.
-- **Settings:** density, stitch length, row angle, directions in a satin, underlay, start and end, and whether the thread is secured.
+- **Settings:** density, stitch length, row angle, directions in a satin, underlay, start and end, whether the thread is secured, and where it is cut.
+- **Wave fills** with the line their rows follow.
 - **Only in the stitches,** because it isn't known where Chroma keeps them: split satins, lines sewn more than once, and
   patterns. They are lost if Chroma makes the stitches anew. Restitcher lists the objects.
 
@@ -62,7 +59,7 @@ Expect small differences: up to 25% more thread in designs with many small satin
 
 **Writing.** 56 free designs made with Embrilliance were written as `.rde` (December 2026). The stitches in all 56 pass `restitcher compare` against what
 was meant to be sewn, and 53 pass against the stitches of the original program. Sewn again from only the outlines and settings in the files,
-with lines repeated and satins split as in the stitches, 51 of the 56 still pass. This says nothing about Chroma itself: see above.
+with lines repeated and satins split as in the stitches, 51 of the 56 still pass.
 
 ## Tests
 

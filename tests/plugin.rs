@@ -18,7 +18,7 @@ fn reads_writes_and_explains_itself() {
     doc.palette = vec![Thread { id: "t1".into(), hex: "#204080".into(), ..Default::default() }];
     doc.objects = Some(vec![Object { id: "o1".into(), thread: Some("t1".into()), kind: ObjectKind::Run, path: Some("M 0,0 L 20,0 L 20,15".into()), ..Default::default() }]);
     let said = plugin.write(&doc, &file).unwrap();
-    assert!(said.len() == 1 && said[0].message.contains("nobody has opened a file from this plugin in Chroma yet"));
+    assert!(said.is_empty(), "nothing is lost, so nothing to say");
     let back = plugin.read(&file).unwrap();
     let all = back.objects.unwrap();
     assert_eq!((all.len(), all[0].kind, all[0].path.as_deref()), (1, ObjectKind::Run, Some("M -10,-7.5 L 10,-7.5 L 10,7.5")));
