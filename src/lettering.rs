@@ -49,12 +49,14 @@ pub fn parts(word: &Object, mut d: Data) -> Option<Vec<Object>> {
         return None;
     }
     let ends = shared(&parts, &word.stitches)?;
+    // The stitches are shared by where they are, which can be a few wrong at the end of a part. A cut is always at the end of one.
+    let cut_after: Vec<usize> = word.cuts.iter().filter_map(|c| (0..ends.len()).min_by_key(|k| ends[*k].abs_diff(c + 1))).collect();
     let mut from = 0;
     let mut all = vec![];
     let mut left_out = 0;
-    for (p, to) in parts.into_iter().zip(ends) {
+    for (k, (p, to)) in parts.into_iter().zip(ends).enumerate() {
         let stitches = word.stitches[from..to].to_vec();
-        let cuts = word.cuts.iter().filter(|c| (from..to).contains(c)).map(|c| c - from).collect();
+        let cuts = if cut_after.contains(&k) { vec![stitches.len().saturating_sub(1)] } else { vec![] };
         from = to;
         left_out += usize::from(p.tag != LINE && stitches.len() < FEWEST);
         let name = names[p.letter].to_string();

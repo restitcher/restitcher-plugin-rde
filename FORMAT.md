@@ -40,7 +40,8 @@ Sections 4 to 6 can hold names and paths from the computer a design was made on.
 
 ## Objects
 
-0x64 has only stitches, 0x65 is a column, 0x66 an area, 0x67 a line. 0x68 - 0x6a are rare and not written.
+0x64 has only stitches, 0x65 is a column, 0x66 an area, 0x67 a line. 0x68 is lettering, see below. 0x69 and 0x6a are rare. These
+three are not written.
 
 The content is mixed: every byte XOR the next number of `n = n * 1103515245 + 12345`, of which bits 16 to 23 count. `n` starts as the length of the
 content.
@@ -83,19 +84,36 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 | 4 | f32 stitch length of lines | measured |
 | 9 | f32 stitch length in the rows of a fill | measured, exact |
 | 18, 19 | u8 the thread is secured at the start, at the end | measured |
-| 25 | u8 underlay: 0 none, 2 center line and zigzag inside the edges, 4 zigzag up to the edges, 8 rows across a fill | seen in pictures |
-| 26 | f32 half the distance between the rows of underlay in a fill | measured for 20 and 50 |
+| 25 | u8 underlay: 0 none, 2 a center line there and a zigzag inside the edges back, 4 a line there and a zigzag up to the edges back, 8 rows across a fill. 5, 65, 67 and 69 are rare and not known | seen in pictures; each layer is sewn once, not there and back |
+| 26 | f32 half the distance between the rows of underlay in a fill | measured for 20 and 50, about 900 fills |
+| 30 | f32 distance of the underlay's zigzag on the same side | measured |
 | 38 | f32 how far the underlay stays from the edge | measured for 2 and 6 |
 | 42 | f32 stitch length of the underlay | measured for 15 and 30 |
 | 47 | u8 shorter stitches inside of tight curves | seen |
 | 52, 67 | u8 0 satin, 2 rows | 52 measured, 67 seen |
-| 106 | u8 pull compensation of satins with a closed outline: 2 to 5 are tenths of a millimeter on both sides, 1 is 0.4 mm on one of them. Always 0 with two open sides | measured on about 400 objects |
+| 106 | u8 pull compensation of satins with a closed outline: 2 to 5 are tenths of a millimeter on both sides, 1 is 0.4 mm on one of them. Always 0 with two open sides. In fills: tenths of a millimeter at both ends of a row, 1 too | measured on about 400 satins; fills on the samples that have it |
+| 110 | u8 1: a ragged edge. The rows of a fill end 0.3 to 1.0 mm farther out, 0.6 on average, the same in big and small shapes | measured |
 | 145, 181 | u8 5 and 1 in satins, 0 and 0 in fills | usual |
 | 335 | red, green, blue `ff a3 b1` | usual |
 | rest | `Settings::new` in `src/pack.rs` has all numbers that aren't 0 | usual |
 
 Not found: the split length of wide satins, how often a line is sewn. The plugin doesn't make up a place for them. It says so when a
 design has them. Pull compensation is read, but not written: there the sides of a satin are moved, and in fills it is only in the stitches.
+
+### Lettering, 0x68
+
+The stitches of all letters are one list, in the order they are sewn. After the name:
+
+| What | How sure |
+|---|---|
+| 4 bytes, then the 11 bytes with the tag, u32 0 outlines, and lines, settings and texts as in other objects. These settings count for all letters | measured |
+| u32 number of letters; for each: u32 parts; for each part: 14 bytes 0, the 11 bytes with a tag (0x65, 0x67, 0x6a), outlines, lines, settings, texts. The settings are the usual ones and don't count | seen |
+| u32 number of characters, spaces too; 119 bytes for each: u16 the character at 0, f64 x at 39 and y at 47: how far it was moved by hand | measured |
+| text: the font. 6 bytes, 2 f64, then a matrix of 4 x 4 f64 that puts the letters on the cloth, in 0.1 mm | measured |
+
+With these the shapes are within 1.5 mm of their stitches in 42 of 55 letterings. The others are on a curve or have several lines; how those are put
+in place isn't known, so the plugin takes their shapes from the stitches. Which stitches belong to which part isn't in the file either: they are shared
+among the parts, in order, by where they are.
 
 ## How it was checked
 

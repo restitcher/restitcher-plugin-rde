@@ -540,6 +540,10 @@ fn lettering_has_the_shapes_of_its_letters() {
     // the settings of the lettering, not those of its letters
     assert!(matches!(&all[0].underlay, Some(Underlays::List(u)) if u.len() == 2));
     assert_eq!(codes(&doc), []);
+    // cut two stitches before the last part starts
+    let mut cut = word();
+    cut.more.cut_at = vec![107];
+    assert_eq!(objects(&[cut]).iter().map(|o| o.after.unwrap()).collect::<Vec<_>>(), [After::Auto, After::Trim, After::Auto]);
     let across = |o: &Object| {
         let y = |d: &String| d.split_whitespace().filter_map(|w| w.split_once(',')?.1.parse::<f64>().ok()).collect::<Vec<_>>();
         o.rails.iter().flatten().flat_map(y).fold([f64::MAX, f64::MIN], |b, v| [b[0].min(v), b[1].max(v)])

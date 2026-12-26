@@ -27,13 +27,15 @@ The downloads are not signed. `SHA256SUMS.txt` on the release page shows whether
 ## What comes over
 
 - **Fills, satins and lines** as shapes you can edit and resize, in the order they are sewn, with their threads and trims.
-- **Measured from the stitches,** not taken from Chroma's settings: spacing, stitch length, row angle and the directions in a satin. They are marked as
-  guessed.
+- **From Chroma's settings:** the underlay, how close the rows of a fill are, how far a fill goes past its edge, and where the thread is cut.
+- **Measured from the stitches:** stitch length, row angle and the directions in a satin. They are marked as guessed.
 - **Letters** that Chroma sews as satin: their outline is taken apart where the file says, with the directions and the pull compensation from the file.
 - **Wave fills** with the line their rows follow. Programs that can't do that get the finished lines.
-- **Lettering and other objects without an outline** get their edges from their stitches. They sew right, but are rougher to edit.
+- **Lettering** as the shapes of its letters, in a group. On a curve or with several lines the edges come from the stitches: it sews right, but is
+  rougher to edit. So do other objects without an outline.
 
-Not read: underlay, how often a line is sewn, and Chroma's other settings. Objects of one to three stitches are left out. Restitcher tells you about both.
+Not read: a few rare kinds of underlay, how often a line is sewn, and Chroma's other settings. Objects with less than four stitches are left out.
+Restitcher tells you about both.
 
 ### To Chroma
 
