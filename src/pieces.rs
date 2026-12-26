@@ -1,7 +1,7 @@
 //! Letters and other shapes with branches that are sewn as satin: the file has their outline, the cuts that take it apart into plain columns,
 //! and the directions of the stitches.
 
-use crate::shape::{distance, drawn, is_closed};
+use crate::shape::{distance, drawn, is_closed, to_path};
 use crate::file::{Across, Node};
 use embroidery_intent::Point;
 
@@ -31,6 +31,11 @@ fn turning(ring: &[(Point, Mark)]) -> f64 {
 fn contains(ring: &[(Point, Mark)], p: Point) -> bool {
     let crossed = |(a, b): &(Point, Point)| (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0];
     ring.iter().map(|q| q.0).zip(ring.iter().map(|q| q.0).cycle().skip(1)).filter(crossed).count() % 2 == 1
+}
+
+fn on_edge(ring: &[(Point, Mark)], p: Point) -> bool {
+    let line: Vec<Point> = ring.iter().chain(ring.first()).map(|q| q.0).collect();
+    to_path(p, &line) < SAME
 }
 
 /// The outline as points, with the ends of the lines across among them.
@@ -232,8 +237,11 @@ pub fn pieces(outlines: &[Vec<Node>], lines: &[Across]) -> Option<Vec<Piece>> {
         return None;
     }
     let mut rings = outlines.iter().enumerate().map(|(i, o)| ring(o, i, lines)).collect::<Option<Vec<Ring>>>()?;
-    for i in 0..rings.len() {
-        let around = (0..rings.len()).filter(|k| *k != i && contains(&rings[*k], rings[i][0].0)).count();
+    // Strokes of a script letter overlap: a hole lies inside with all of its points, and no line goes from one side of it to the other.
+    let own_line = |i: usize| lines.iter().any(|l| l.ends.iter().all(|e| e.0 == i));
+    let is_in = |i: usize, k: usize| i != k && !own_line(i) && rings[i].iter().all(|p| contains(&rings[k], p.0) || on_edge(&rings[k], p.0));
+    let depth: Vec<usize> = (0..rings.len()).map(|i| (0..rings.len()).filter(|k| is_in(i, *k)).count()).collect();
+    for (i, around) in depth.into_iter().enumerate() {
         if (turning(&rings[i]) > 0.0) == (around % 2 == 1) {
             rings[i].reverse();
         }
@@ -250,6 +258,10 @@ pub fn pieces(outlines: &[Vec<Node>], lines: &[Across]) -> Option<Vec<Piece>> {
             _ => None,
         }
     };
+    // a hole in none of the shapes: something here isn't as it seems
+    if shapes.is_empty() || !holes.iter().all(|h| shapes.iter().any(|s| contains(s, h[0].0))) {
+        return None;
+    }
     shapes.iter().map(one).collect()
 }
 
@@ -326,6 +338,21 @@ mod tests {
     /// A bar on top, 12 by 2, and a stem below it, 2 wide.
     fn letter_t() -> Vec<Node> {
         outline(&[(0.0, 0.0), (12.0, 0.0), (12.0, 2.0), (7.0, 2.0), (7.0, 12.0), (5.0, 12.0), (5.0, 2.0), (0.0, 2.0)])
+    }
+
+    #[test]
+    fn strokes_that_overlap_are_no_holes() {
+        // two bars that cross; the second starts inside the first
+        let a = outline(&[(0.0, 0.0), (20.0, 0.0), (20.0, 2.0), (0.0, 2.0)]);
+        let b = outline(&[(9.0, 1.0), (11.0, 1.0), (11.0, 12.0), (9.0, 12.0)]);
+        let o = [&a, &b];
+        let lines = [between(&o, (0, [5.0, 0.0]), (0, [5.0, 2.0]), false), between(&o, (1, [9.0, 6.0]), (1, [11.0, 6.0]), false)];
+        assert_eq!(pieces(&[a.clone(), b], &lines).unwrap().len(), 2);
+        // inside with all of it, but with its own direction
+        let c = outline(&[(12.0, 0.5), (18.0, 0.5), (18.0, 1.5), (12.0, 1.5)]);
+        let o = [&a, &c];
+        let lines = [between(&o, (0, [5.0, 0.0]), (0, [5.0, 2.0]), false), between(&o, (1, [15.0, 0.5]), (1, [15.0, 1.5]), false)];
+        assert_eq!(pieces(&[a, c], &lines).unwrap().len(), 2);
     }
 
     /// One line is enough to say that all stitches of the stem are level.

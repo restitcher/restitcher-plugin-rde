@@ -43,6 +43,7 @@ pub fn document(design: &Design) -> Result<Document, String> {
     let mut before: Option<(&Source, usize)> = None; // with how many objects there were
     // One that is left out can end with a cut.
     let mut cut = false;
+    let mut not_understood = 0;
     for (n, o) in design.objects.iter().enumerate() {
         if o.stitches.len() < FEWEST {
             short += u32::from(!o.stitches.is_empty() || o.word.is_some() && o.tag != LINE);
@@ -51,8 +52,14 @@ pub fn document(design: &Design) -> Result<Document, String> {
         }
         let from = out.objects.len();
         out.add(o);
+        if out.objects.len() == from {
+            // Its outline makes no sense: then its stitches have to do.
+            out.add(&Source { outlines: vec![], lines: vec![], fill: None, guide: vec![], ..o.clone() });
+        }
         let made = out.objects.len() - from;
         if made == 0 {
+            not_understood += 1;
+            cut |= o.is_cut();
             continue;
         }
         let group = o.word.map(|w| format!("w{w}")).or((made > 1).then(|| format!("g{}", n + 1)));
@@ -73,7 +80,7 @@ pub fn document(design: &Design) -> Result<Document, String> {
     out.warn(Severity::Lost, "underlay-unknown", "the underlay of these shapes can't be read; the next program chooses its own", guessed);
     out.warn(Severity::Changed, "shape-from-stitches", "the edges of these satins and lines come from their stitches", traced);
     out.warn(Severity::Lost, "too-few-stitches", "objects with less than four stitches were left out", short);
-    out.warn(Severity::Lost, "object-unreadable", "objects that can't be read were left out", design.unreadable);
+    out.warn(Severity::Lost, "object-unreadable", "objects that can't be read were left out", design.unreadable + not_understood);
     let unknown = out.unknown_threads;
     out.warn(Severity::Changed, "color-unknown", "the thread isn't in the file's list; black is used", unknown);
     // No `hoop_center`, wherever it was drawn: Chroma puts every design in the middle when it is sewn.
