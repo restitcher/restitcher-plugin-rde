@@ -98,7 +98,7 @@ A closed outline ends in the point it starts from. A *place* is how far along th
 | rest | `Settings::new` in `src/pack.rs` has all numbers that aren't 0 | usual |
 
 Not found: the split length of wide satins, how often a line is sewn. The plugin doesn't make up a place for them. It says so when a
-design has them. Pull compensation is read, but not written: there the sides of a satin are moved, and in fills it is only in the stitches.
+design has them. The pull compensation of satins is read, but not written: there the sides are moved.
 
 ### Lettering, 0x68
 

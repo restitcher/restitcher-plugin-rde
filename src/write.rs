@@ -253,6 +253,9 @@ fn underlay(o: &Object, under: &[Underlay], settings: &mut Settings, notes: &mut
     if let Some(u) = under.iter().find(|u| u.kind == UnderlayKind::Rows) {
         settings.set(at::UNDER_ROWS, (number(&u.spacing_mm).max(0.1) * 20.0) as f32);
     }
+    if let Some(v) = under.iter().filter(|u| u.kind == UnderlayKind::Zigzag).find_map(|u| u.spacing_mm.as_ref()?.value()) {
+        settings.set(at::UNDER_ZIGZAG, (v.max(0.1) * 10.0) as f32);
+    }
 }
 
 /// A corner, not a bend in a curve: about 30 degrees.
@@ -444,8 +447,12 @@ fn area(part: &Part, s: &Stitch, under: &[Underlay], notes: &mut Notes) -> Optio
     settings.set(at::ROW_STITCH, (number(&s.length_mm) * 10.0) as f32);
     underlay(o, under, &mut settings, notes);
     notes.only_sewn(o, even.is_some(), CHANGES);
-    let pull = s.pull_mm.is_some_and(|p| p != [0.0; 2]) || s.pull_percent.is_some_and(|p| p != [0.0; 2]);
-    notes.only_sewn(o, pull, "the pull compensation of a fill is in the stitches, but the file has no known setting for it");
+    // The setting is the same at both ends of a row, in tenths of a millimeter.
+    let [from, to] = s.pull_mm.unwrap_or_default().map(|p| p * 10.0);
+    let tenths = ((from + to) / 2.0).round().clamp(0.0, 20.0);
+    settings.0[at::PULL] = tenths as u8;
+    let other = [from, to].iter().any(|p| (p - tenths).abs() > 0.1) || s.pull_percent.is_some_and(|p| p != [0.0; 2]);
+    notes.only_sewn(o, other, "the pull compensation of a fill is in the stitches, but Chroma's setting next to them means a slightly different one");
     let place = |p: Point| {
         let off = |r: &Vec<Point>| r.windows(2).map(|w| off(p, [w[0], w[1]])).fold(f64::MAX, f64::min);
         let k = (0..rings.len()).min_by(|a, b| off(&rings[*a]).total_cmp(&off(&rings[*b]))).unwrap_or(0);

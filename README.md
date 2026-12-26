@@ -42,7 +42,7 @@ Restitcher tells you about both.
 - **Satins, fills, lines and loose stitches,** each with its outline, its settings and its stitches, in order, with threads, cuts and stops.
   Lettering comes as the shapes of its letters.
 - **Settings:** density, stitch length, row angle, directions in a satin, underlay, start and end, and whether the thread is secured.
-- **Only in the stitches,** because it isn't known where Chroma keeps them: pull compensation of fills, split satins, lines sewn more than once, and
+- **Only in the stitches,** because it isn't known where Chroma keeps them: split satins, lines sewn more than once, and
   patterns. They are lost if Chroma makes the stitches anew. Restitcher lists the objects.
 
 How the files are put together, and how sure each part is, is in [`FORMAT.md`](FORMAT.md). It was worked out from sample files; no part of Chroma or its

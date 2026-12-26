@@ -254,3 +254,21 @@ fn samples_stay_as_they_are() {
     println!("{files} files; objects 0x64 - 0x6a the same: {same:?}, not: {other:?}");
     assert!(same.iter().sum::<i32>() > 0);
 }
+
+#[test]
+fn pull_and_underlay_are_settings_too() {
+    let mut area = fill();
+    area["stitch"]["pull_mm"] = json!([0.3, 0.3]);
+    let mut column = satin();
+    column["underlay"] = json!([{"type": "center", "repeats": 1}, {"type": "zigzag", "inset_mm": 0.4, "spacing_mm": 2.0, "repeats": 1}]);
+    let w = written(&doc(json!([area, column])));
+    assert!(!w.warnings.iter().any(|w| w.message.contains("pull compensation")));
+    let all = back(&w);
+    assert_eq!(all[0].stitch.as_ref().unwrap().pull_mm, Some([0.3; 2]));
+    let Some(Underlays::List(under)) = &all[1].underlay else { panic!() };
+    assert_eq!((under[1].kind, under[1].inset_mm, number(&under[1].spacing_mm)), (UnderlayKind::Zigzag, Some(0.4), 2.0));
+    // one end more than the other can't be a setting
+    let mut area = fill();
+    area["stitch"]["pull_mm"] = json!([0.0, 0.6]);
+    assert!(written(&doc(json!([area]))).warnings.iter().any(|w| w.message.contains("pull compensation")));
+}
